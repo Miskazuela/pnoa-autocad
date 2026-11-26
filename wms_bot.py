@@ -14,6 +14,7 @@ Descripción:
 import os
 import re
 import json
+import html
 import base64
 from pathlib import Path
 from datetime import datetime
@@ -25,6 +26,7 @@ import streamlit as st
 import requests
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+import wms_search
 
 
 def get_bot_avatar_path() -> Optional[str]:
@@ -2695,23 +2697,30 @@ def _render_single_wms_card(data: Dict[str, Any], idx_suffix: str = ""):
     w_region = data.get("region", "")
     w_desc = data.get("description", "")
     w_cat = data.get("category", "")
+    w_badges = data.get("badges", "")
+    w_host = urllib.parse.urlparse(w_url).netloc if w_url else ""
 
+    # Todo lo que viene de catálogos/servidores externos se escapa: nunca se interpreta como HTML
+    esc = html.escape
     tag_parts = [p for p in [w_region, w_cat] if p]
     tag_str = " · ".join(tag_parts) if tag_parts else "Oficial"
-    desc_short = f"{w_desc[:120]}..." if len(w_desc) > 120 else w_desc
-    layer_disp = f"<code>{w_layer}</code>" if w_layer else ""
+    desc_short = f"{w_desc[:140]}..." if len(w_desc) > 140 else w_desc
+    layer_short = w_layer if len(w_layer) <= 60 else w_layer[:57] + "..."
+    layer_disp = f"<code>{esc(layer_short)}</code>" if w_layer else ""
 
     c_inf, c_btn = st.columns([3.4, 1.2])
     with c_inf:
         st.markdown(
             f'<div class="wms-compact-row">'
-            f'<div class="wms-row-title">🏛️ {w_name}</div>'
-            f'<div class="wms-row-meta">'
-            f'<span class="wms-card-tag">{tag_str}</span>'
-            f'{f" · <span class=\\\"wms-card-layer\\\">Capa: {layer_disp}</span>" if layer_disp else ""}'
-            f'</div>'
-            f'{f"<div class=\\\"wms-card-desc\\\">{desc_short}</div>" if desc_short else ""}'
-            f'</div>',
+            f'<div class="wms-row-title">🏛️ {esc(w_name)}</div>'
+            + (f'<div class="wms-row-meta" style="color:#34d399;">{esc(w_badges)}</div>' if w_badges else "")
+            + f'<div class="wms-row-meta">'
+            f'<span class="wms-card-tag">{esc(tag_str)}</span>'
+            + (f' · <span class="wms-card-layer">Capa: {layer_disp}</span>' if layer_disp else "")
+            + (f' · <span style="color:#64748b;">{esc(w_host)}</span>' if w_host else "")
+            + '</div>'
+            + (f'<div class="wms-card-desc">{esc(desc_short)}</div>' if desc_short else "")
+            + '</div>',
             unsafe_allow_html=True
         )
     with c_btn:
@@ -3328,6 +3337,72 @@ def apply_wms_to_application(url: str, layer: str, name: str, region: str = ""):
     st.rerun()
 
 
+def _clean_card_text(value: Any, limit: int = 300) -> str:
+    """Texto seguro para el bloque [APPLY_WMS: {...}]: sin llaves/corchetes que rompan el parser."""
+    txt = re.sub(r"<[^>]+>", " ", str(value or ""))
+    txt = re.sub(r"[{}\[\]]", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()[:limit]
+
+
+def run_internet_wms_search(
+    query: str,
+    active_epsg: Any,
+    zone_info: Optional[Dict[str, Any]],
+    project_geo_keys: Optional[Set[str]],
+) -> str:
+    """
+    Búsqueda sin IA estilo buscador: catálogos oficiales en vivo + verificación GetCapabilities.
+    Devuelve el texto del mensaje del bot con tarjetas [APPLY_WMS: ...].
+    """
+    project_countries: List[str] = []
+    if zone_info and isinstance(zone_info, dict):
+        zn = wms_search.norm(f"{zone_info.get('name', '')} {zone_info.get('key', '')}")
+        for cc, info in wms_search.COUNTRIES.items():
+            if any(wms_search._contains_phrase(zn, wms_search.norm(a)) for a in info["alias"]):
+                project_countries.append(cc)
+
+    def local_search(q: str) -> List[Dict[str, Any]]:
+        detected = _detect_query_geo(q)
+        return search_wms_catalog(q, project_geo_fallback=None if detected else project_geo_keys)
+
+    res = wms_search.search_wms(
+        query,
+        project_bbox=st.session_state.get("wms_project_bbox_ll"),
+        project_epsg=active_epsg,
+        project_countries=project_countries,
+        local_search=local_search,
+        max_results=10,
+    )
+    results = res["results"]
+    stats = res["stats"]
+    n_sources = sum(1 for v in stats["sources"].values() if isinstance(v, int))
+
+    if not results:
+        fallback = build_smart_offline_response(
+            query=query, detected_geos=_detect_query_geo(query), zone_disp=None, is_context_q=False
+        )
+        return (f"🔎 Busqué en {n_sources} catálogos oficiales ({res['parsed'] or query}) y no encontré "
+                f"ningún WMS que responda y encaje.\n\n{fallback}")
+
+    where = f" en {_clean_card_text(res['location'], 60)}" if res.get("location") else ""
+    lines = [f"🔎 **{len(results)} WMS verificados{where}** · {n_sources} catálogos · {stats['seconds']} s",
+             f"*Entendí: {_clean_card_text(res['parsed'], 200)}*" if res["parsed"] else ""]
+    for r in results:
+        region = ", ".join(wms_search.COUNTRIES[c]["flag"] + " " + wms_search.COUNTRIES[c]["name"]
+                           for c in r.get("countries", []) if c in wms_search.COUNTRIES)
+        payload = {
+            "name": _clean_card_text(r["title"], 160),
+            "url": r["url"],
+            "layer": r["layer"],
+            "region": _clean_card_text(region, 80),
+            "category": _clean_card_text(r["source"], 80),
+            "description": _clean_card_text(r.get("abstract", ""), 300),
+            "badges": _clean_card_text(" · ".join(r.get("badges", [])), 160),
+        }
+        lines.append(f"[APPLY_WMS: {json.dumps(payload, ensure_ascii=False)}]")
+    return "\n".join(l for l in lines if l)
+
+
 def render_wms_assistant_content(
     active_epsg: Optional[Any] = None,
     current_service_name: Optional[str] = None,
@@ -3337,8 +3412,11 @@ def render_wms_assistant_content(
     """
     Renderiza el contenido interno del Asistente WMS (utilizable dentro del modal st.dialog o embebido).
     """
+    wms_search.warm_up()  # precarga en segundo plano índice OSM y directorios ArcGIS
     if "wms_bot_api_key" not in st.session_state:
-        st.session_state["wms_bot_api_key"] = os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+        # Cada usuario introduce su propia clave. NUNCA se precarga una clave del servidor
+        # (variables de entorno / Secrets): se enviaría al navegador de cualquier visitante.
+        st.session_state["wms_bot_api_key"] = ""
     # Mensaje inicial amigable, limpio y directo
     if "wms_chat_history" not in st.session_state or not st.session_state["wms_chat_history"] or (
         len(st.session_state["wms_chat_history"]) == 1 and any(
@@ -3683,37 +3761,19 @@ def render_wms_assistant_content(
                             st.session_state["wms_last_usage"] = res.get("usage")
                             st.caption(usage_label)
                 else:
-                    clean_run_q = _normalize_text(query_to_run)
-                    is_context_q = bool(set(clean_run_q.split()).intersection(CONTEXT_PROJECT_TRIGGERS))
-                    detected_geos = _detect_query_geo(query_to_run)
-                    effective_geo_fallback = project_geo_keys if (not detected_geos or is_context_q) else None
-                    matches = search_wms_catalog(query_to_run, project_geo_fallback=effective_geo_fallback)
-
-                    if matches:
-                        top = matches[:8]
-                        if is_context_q and zone_disp:
-                            header_lbl = f"🔍 **{len(matches)} capas oficiales para {zone_disp}:**\n"
-                        else:
-                            header_lbl = f"🔍 **{len(matches)} capas encontradas:**\n"
-                        lines = [header_lbl]
-                        for m in top:
-                            payload = {
-                                "name": m["name"],
-                                "url": m["url"],
-                                "layer": m["default_layer"],
-                                "region": m.get("region", ""),
-                                "category": m.get("category", ""),
-                                "description": m.get("description", "")
-                            }
-                            lines.append(f"[APPLY_WMS: {json.dumps(payload)}]")
-                        bot_response = "\n".join(lines)
-                    else:
-                        bot_response = build_smart_offline_response(
-                            query=query_to_run,
-                            detected_geos=detected_geos,
-                            zone_disp=zone_disp,
-                            is_context_q=is_context_q
-                        )
+                    # Modo sin IA: buscador en vivo sobre catálogos oficiales (ES, PT, SE, CO, AU y offshore)
+                    with st.spinner("🔎 Buscando en catálogos oficiales y verificando servidores en vivo..."):
+                        try:
+                            bot_response = run_internet_wms_search(
+                                query_to_run, epsg_disp, zone_info, project_geo_keys
+                            )
+                        except Exception as search_err:
+                            bot_response = build_smart_offline_response(
+                                query=query_to_run,
+                                detected_geos=_detect_query_geo(query_to_run),
+                                zone_disp=zone_disp,
+                                is_context_q=False
+                            ) + f"\n\n*(Buscador en vivo no disponible: {_clean_card_text(search_err, 120)})*"
                     turn_scope = f"turn_{len(st.session_state['wms_chat_history'])}"
                     _parse_and_render_wms_actions(bot_response, scope_id=turn_scope)
 

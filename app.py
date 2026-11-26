@@ -1850,7 +1850,7 @@ def get_epsg_dropdown_options(
         options.append(f"⭐ [Instalado] {c_alias} (EPSG:{c_code})")
 
     # 2. Filtrado por País / Zona Detectada (Ej: Suecia -> solo Suecia, Colombia -> solo Colombia)
-    if filter_mode.startswith("🎯") and detected_country:
+    if filter_mode and filter_mode.startswith("🎯") and detected_country:
         country_key = detected_country["key"].lower()
         country_name = detected_country["name"].lower()
         all_crs = get_full_epsg_database()
@@ -2266,8 +2266,24 @@ def compute_georeferencing_parameters(
         1.0
     )
 
-    ancho_px = min(server_max_side, max(1, round(ancho_px_ideal * factor)))
-    alto_px = min(server_max_side, max(1, round(alto_px_ideal * factor)))
+    if factor >= 1.0:
+        # Sin reducción: se amplía ligeramente el encuadre (centrado) hasta un número entero de
+        # píxeles para que el tamaño de píxel sea EXACTAMENTE el solicitado (ej. 0.25 m/px).
+        ancho_px = max(1, math.ceil(ancho_px_ideal - 1e-9))
+        alto_px = max(1, math.ceil(alto_px_ideal - 1e-9))
+        extra_w = ancho_px * pixel_size - width_m
+        extra_h = alto_px * pixel_size - height_m
+        bbox_buf = (
+            bbox_buf[0] - extra_w / 2.0,
+            bbox_buf[1] - extra_h / 2.0,
+            bbox_buf[2] + extra_w / 2.0,
+            bbox_buf[3] + extra_h / 2.0,
+        )
+        width_m = ancho_px * pixel_size
+        height_m = alto_px * pixel_size
+    else:
+        ancho_px = min(server_max_side, max(1, round(ancho_px_ideal * factor)))
+        alto_px = min(server_max_side, max(1, round(alto_px_ideal * factor)))
 
     pixel_x = width_m / ancho_px
     pixel_y = - (height_m / alto_px)
@@ -2337,31 +2353,47 @@ def compute_tiled_georeferencing(
         res["full_height_m"] = res["height_m"]
         return [res]
 
-    nx = max(1, math.ceil(ancho_px_ideal / max_tile_side))
-    ny = max(1, math.ceil(alto_px_ideal / max_tile_side))
+    # Número entero de píxeles totales y encuadre ampliado (centrado) a múltiplo exacto del
+    # tamaño de píxel: todas las teselas tienen EXACTAMENTE la resolución solicitada.
+    total_grid_w = max(1, math.ceil(ancho_px_ideal - 1e-9))
+    total_grid_h = max(1, math.ceil(alto_px_ideal - 1e-9))
+    extra_w = total_grid_w * pixel_size - width_m
+    extra_h = total_grid_h * pixel_size - height_m
+    bbox_buf = (
+        bbox_buf[0] - extra_w / 2.0,
+        bbox_buf[1] - extra_h / 2.0,
+        bbox_buf[2] + extra_w / 2.0,
+        bbox_buf[3] + extra_h / 2.0,
+    )
+    width_m = total_grid_w * pixel_size
+    height_m = total_grid_h * pixel_size
+
+    nx = max(1, math.ceil(total_grid_w / max_tile_side))
+    ny = max(1, math.ceil(total_grid_h / max_tile_side))
+
+    def _split_px(total: int, parts: int) -> List[int]:
+        base, rem = divmod(total, parts)
+        return [base + (1 if i < rem else 0) for i in range(parts)]
+
+    col_w_px = _split_px(total_grid_w, nx)
+    row_h_px = _split_px(total_grid_h, ny)
 
     tiles = []
-    tile_w_m = width_m / nx
-    tile_h_m = height_m / ny
-
-    col_w_px = [min(max_tile_side, max(1, round(tile_w_m / pixel_size))) for _ in range(nx)]
-    row_h_px = [min(max_tile_side, max(1, round(tile_h_m / pixel_size))) for _ in range(ny)]
-    total_grid_w = sum(col_w_px)
-    total_grid_h = sum(row_h_px)
-
     curr_y_offset = 0
     for r in range(ny):
-        sub_maxy = bbox_buf[3] - r * tile_h_m
-        sub_miny = sub_maxy - tile_h_m
         h_px = row_h_px[r]
+        tile_h_m = h_px * pixel_size
+        sub_maxy = bbox_buf[3] - curr_y_offset * pixel_size
+        sub_miny = sub_maxy - tile_h_m
         curr_x_offset = 0
         for c in range(nx):
-            sub_minx = bbox_buf[0] + c * tile_w_m
-            sub_maxx = sub_minx + tile_w_m
             w_px = col_w_px[c]
+            tile_w_m = w_px * pixel_size
+            sub_minx = bbox_buf[0] + curr_x_offset * pixel_size
+            sub_maxx = sub_minx + tile_w_m
 
-            pix_x = tile_w_m / w_px
-            pix_y = - (tile_h_m / h_px)
+            pix_x = pixel_size
+            pix_y = -pixel_size
             x_c = sub_minx + (pix_x / 2.0)
             y_c = sub_maxy + (pix_y / 2.0)
 
@@ -2463,63 +2495,74 @@ def fetch_wms_server_limits(clean_url: str) -> Tuple[Optional[int], Optional[int
         return None, None
 
 
-def get_compatible_crs_codes(crs_str: str) -> List[str]:
+_CRS_ERROR_MARKERS = (
+    "invalidcrs", "invalidsrs", "crs not supported", "srs not supported",
+    "unsupported crs", "unsupported srs", "invalid crs", "invalid srs",
+)
+
+
+def _is_crs_error(msg: str) -> bool:
+    """Indica si el mensaje de error del servidor WMS se debe a que no admite el CRS pedido."""
+    low = (msg or "").lower()
+    return any(k in low for k in _CRS_ERROR_MARKERS)
+
+
+def _densified_bounds(transformer: Transformer, bbox: Tuple[float, float, float, float], n: int = 24) -> Tuple[float, float, float, float]:
     """
-    Retorna una lista priorizada de códigos CRS matemáticamente equivalentes o compatibles
-    (con diferencia milimétrica en la cuadrícula de proyección UTM), asegurando interoperabilidad
-    con servidores WMS internacionales (Australia Geoscience DEA, España IGN, Colombia IGAC, EE.UU. USGS).
+    Bounding box en el CRS destino de un rectángulo del CRS origen, muestreando sus 4 bordes
+    (no solo las esquinas), porque entre proyecciones los bordes rectos se curvan.
     """
-    candidates = [crs_str]
-    m = re.search(r"(\d+)", crs_str)
-    if not m:
-        return candidates
-    code = int(m.group(1))
+    minx, miny, maxx, maxy = bbox
+    src_x: List[float] = []
+    src_y: List[float] = []
+    for i in range(n + 1):
+        t = i / n
+        x_t = minx + t * (maxx - minx)
+        y_t = miny + t * (maxy - miny)
+        src_x += [x_t, x_t, minx, maxx]
+        src_y += [miny, maxy, y_t, y_t]
+    xs, ys = transformer.transform(src_x, src_y)
+    return min(xs), min(ys), max(xs), max(ys)
 
-    # Australia: MGA 2020 (7848-7858), MGA 94 (28348-28358), WGS 84 UTM Sur (32748-32758)
-    if 7848 <= code <= 7858:
-        z = code - 7800
-        candidates.extend([f"EPSG:{32700 + z}", f"EPSG:{28300 + z}"])
-    elif 28348 <= code <= 28358:
-        z = code - 28300
-        candidates.extend([f"EPSG:{32700 + z}", f"EPSG:{7800 + z}"])
-    elif 32748 <= code <= 32758:
-        z = code - 32700
-        candidates.extend([f"EPSG:{7800 + z}", f"EPSG:{28300 + z}"])
 
-    # España / Europa: ETRS89 UTM Norte (25828-25832), WGS 84 UTM Norte (32628-32632), ED50 (23028-23032)
-    elif 25828 <= code <= 25832:
-        z = code - 25800
-        candidates.extend([f"EPSG:{32600 + z}", f"EPSG:{23000 + z}"])
-    elif 23028 <= code <= 23032:
-        z = code - 23000
-        candidates.extend([f"EPSG:{25800 + z}", f"EPSG:{32600 + z}"])
-    elif 32628 <= code <= 32632:
-        z = code - 32600
-        candidates.extend([f"EPSG:{25800 + z}", f"EPSG:{23000 + z}"])
+def _warp_to_target_grid(
+    src_img: Image.Image,
+    transformer: Transformer,
+    target_bbox: Tuple[float, float, float, float],
+    out_w: int,
+    out_h: int,
+    src_xy_to_px,
+    cell_px: int = 64,
+) -> Image.Image:
+    """
+    Reproyecta una imagen al encuadre/píxel exacto del plano mediante una malla (Image.MESH)
+    de celdas de ~cell_px píxeles: cada nodo se transforma rigurosamente con pyproj, así que el
+    error de la interpolación es sub-píxel incluso en ámbitos grandes.
+    transformer: CRS del plano -> CRS de la imagen origen. src_xy_to_px: coord. origen -> píxel origen.
+    """
+    minx, miny, maxx, maxy = target_bbox
+    res_x = (maxx - minx) / out_w
+    res_y = (maxy - miny) / out_h
+    nx = max(1, math.ceil(out_w / cell_px))
+    ny = max(1, math.ceil(out_h / cell_px))
+    xs_px = [round(i * out_w / nx) for i in range(nx + 1)]
+    ys_px = [round(j * out_h / ny) for j in range(ny + 1)]
 
-    # Genérico UTM Norte / Sur
-    elif 32601 <= code <= 32660:
-        z = code - 32600
-        if 28 <= z <= 32:
-            candidates.append(f"EPSG:{25800 + z}")
-    elif 32701 <= code <= 32760:
-        z = code - 32700
-        if 48 <= z <= 58:
-            candidates.extend([f"EPSG:{7800 + z}", f"EPSG:{28300 + z}"])
+    grid_x = [minx + px * res_x for py in ys_px for px in xs_px]
+    grid_y = [maxy - py * res_y for py in ys_px for px in xs_px]
+    tx, ty = transformer.transform(grid_x, grid_y)
+    nodes = [src_xy_to_px(a, b) for a, b in zip(tx, ty)]
 
-    # Colombia: Interoperabilidad entre Origen Nacional 9377 y Bogotá/Regionales 3116
-    elif code == 9377:
-        candidates.extend(["EPSG:3116", "EPSG:4326", "CRS:84"])
-    elif code == 3116:
-        candidates.extend(["EPSG:9377", "EPSG:4326", "CRS:84"])
+    def node(i: int, j: int) -> Tuple[float, float]:
+        return nodes[j * (nx + 1) + i]
 
-    seen = set()
-    res = []
-    for c in candidates:
-        if c not in seen:
-            seen.add(c)
-            res.append(c)
-    return res
+    mesh = []
+    for j in range(ny):
+        for i in range(nx):
+            box = (xs_px[i], ys_px[j], xs_px[i + 1], ys_px[j + 1])
+            ul, ll, lr, ur = node(i, j), node(i, j + 1), node(i + 1, j + 1), node(i + 1, j)
+            mesh.append((box, (ul[0], ul[1], ll[0], ll[1], lr[0], lr[1], ur[0], ur[1])))
+    return src_img.transform((out_w, out_h), Image.MESH, mesh, resample=Image.BICUBIC)
 
 
 def fetch_single_wms_call(
@@ -2549,18 +2592,18 @@ def fetch_single_wms_call(
     except Exception:
         pass
 
-    primary_130_bbox = bbox_yx if is_yx else bbox_xy
-    fallback_130_bbox = bbox_xy if is_yx else bbox_yx
+    # Orden de ejes según el estándar: WMS 1.3.0 respeta el orden oficial del CRS (lat/lon o N/E
+    # cuando corresponde) y WMS 1.1.1 siempre usa X/Y. NO se prueba nunca el orden invertido: un
+    # servidor podría devolver una imagen válida pero de OTRO lugar, y se guardaría como correcta.
+    bbox_130 = bbox_yx if is_yx else bbox_xy
     bbox_111 = bbox_xy
 
     attempts = [
-        ("1.3.0", "image/tiff", "CRS", primary_130_bbox),
-        ("1.3.0", "image/png", "CRS", primary_130_bbox),
+        ("1.3.0", "image/tiff", "CRS", bbox_130),
+        ("1.3.0", "image/png", "CRS", bbox_130),
         ("1.1.1", "image/tiff", "SRS", bbox_111),
         ("1.1.1", "image/png", "SRS", bbox_111),
-        ("1.3.0", "image/tiff", "CRS", fallback_130_bbox),
-        ("1.3.0", "image/png", "CRS", fallback_130_bbox),
-        ("1.3.0", "image/jpeg", "CRS", primary_130_bbox),
+        ("1.3.0", "image/jpeg", "CRS", bbox_130),
         ("1.1.1", "image/jpeg", "SRS", bbox_111)
     ]
     headers = {
@@ -2605,7 +2648,7 @@ def fetch_single_wms_call(
                         last_err = text[:250].replace("\n", " ").strip()
 
                 # Si el error es por CRS inválido o dimensiones excedidas, detener reintentos de formato
-                if any(k in last_err.lower() for k in ["invalidcrs", "exceeds supported maximum", "greater than maximum supported"]):
+                if _is_crs_error(last_err) or any(k in last_err.lower() for k in ["exceeds supported maximum", "greater than maximum supported"]):
                     return False, last_err, None, None
                 continue
 
@@ -2729,66 +2772,42 @@ def fetch_wms_rectified_3857(
     timeout: int = 30
 ) -> bytes:
     """
-    Fallback universal: Si el servidor WMS rechaza todas las proyecciones UTM locales pero soporta
-    Web Mercator (EPSG:3857), descarga la imagen en EPSG:3857 y la rectifica subpíxel al encuadre CAD.
+    Fallback cuando el servidor WMS NO admite el EPSG del plano: descarga en Web Mercator
+    (EPSG:3857) con resolución igual o más fina que la pedida y la reproyecta rigurosamente
+    (malla pyproj) al encuadre y tamaño de píxel exactos del plano. Nunca se usa otro EPSG
+    "parecido" (ED50, MGA94, etc.), porque desplazaría la imagen respecto al .tfw.
     """
-    minx, miny, maxx, maxy = bbox_tuple
-    corners = [(minx, maxy), (minx, miny), (maxx, miny), (maxx, maxy)]
     t_3857 = Transformer.from_crs(crs_str, "EPSG:3857", always_xy=True)
-    c_3857 = [t_3857.transform(x, y) for x, y in corners]
-    b_minx = min(c[0] for c in c_3857)
-    b_maxx = max(c[0] for c in c_3857)
-    b_miny = min(c[1] for c in c_3857)
-    b_maxy = max(c[1] for c in c_3857)
+    b_minx, b_miny, b_maxx, b_maxy = _densified_bounds(t_3857, bbox_tuple)
 
-    n_cols = max(1, int(math.ceil(total_w / max_tile_side)))
-    n_rows = max(1, int(math.ceil(total_h / max_tile_side)))
-    col_w = [total_w // n_cols] * n_cols
-    col_w[-1] += total_w - sum(col_w)
-    row_h = [total_h // n_rows] * n_rows
-    row_h[-1] += total_h - sum(row_h)
+    # Tamaño de un píxel del plano medido en metros Mercator (varía con la latitud):
+    # se toma el más pequeño del recuadro para que la fuente nunca sea más gruesa que lo pedido.
+    minx, miny, maxx, maxy = bbox_tuple
+    res_x = (maxx - minx) / total_w
+    res_y = (maxy - miny) / total_h
+    src_res = float("inf")
+    for px, py in [(minx, miny), (minx, maxy), (maxx, miny), (maxx, maxy), ((minx + maxx) / 2, (miny + maxy) / 2)]:
+        x0, y0 = t_3857.transform(px, py)
+        x1, y1 = t_3857.transform(px + res_x, py)
+        x2, y2 = t_3857.transform(px, py + res_y)
+        src_res = min(src_res, math.hypot(x1 - x0, y1 - y0), math.hypot(x2 - x0, y2 - y0))
 
-    x_res = (b_maxx - b_minx) / total_w
-    y_res = (b_maxy - b_miny) / total_h
+    src_w = max(1, math.ceil((b_maxx - b_minx) / src_res))
+    src_h = max(1, math.ceil((b_maxy - b_miny) / src_res))
+    b_maxx = b_minx + src_w * src_res
+    b_miny = b_maxy - src_h * src_res
 
-    canvas_3857 = Image.new("RGB", (total_w, total_h), (255, 255, 255))
-    curr_y = b_maxy
-    curr_y_px = 0
-    for r, rh in enumerate(row_h):
-        next_y = curr_y - (rh * y_res)
-        curr_x = b_minx
-        curr_x_px = 0
-        for c, cw in enumerate(col_w):
-            next_x = curr_x + (cw * x_res)
-            params = {
-                "SERVICE": "WMS",
-                "VERSION": "1.3.0",
-                "REQUEST": "GetMap",
-                "LAYERS": wms_layer,
-                "STYLES": "",
-                "FORMAT": "image/png",
-                "CRS": "EPSG:3857",
-                "BBOX": f"{curr_x},{next_y},{next_x},{curr_y}",
-                "WIDTH": cw,
-                "HEIGHT": rh,
-                "TRANSPARENT": "TRUE"
-            }
-            resp = session.get(clean_url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
-            if resp.status_code == 200 and not b"<ServiceException" in resp.content[:300]:
-                tile_img = Image.open(io.BytesIO(resp.content)).convert("RGB")
-                canvas_3857.paste(tile_img, (curr_x_px, curr_y_px))
-            curr_x = next_x
-            curr_x_px += cw
-        curr_y = next_y
-        curr_y_px += rh
+    ok, err, canvas_3857 = fetch_wms_tiled_subblocks(
+        session, clean_url, wms_layer, "EPSG:3857", (b_minx, b_miny, b_maxx, b_maxy),
+        src_w, src_h, max_tile_side=max_tile_side, timeout=timeout
+    )
+    if not ok or canvas_3857 is None:
+        raise ValueError(err or "El servidor no devolvió imagen en EPSG:3857")
 
-    quad_data = []
-    for cx, cy in c_3857:
-        px = (cx - b_minx) / (b_maxx - b_minx) * total_w
-        py = (b_maxy - cy) / (b_maxy - b_miny) * total_h
-        quad_data.extend([px, py])
+    def to_px(x: float, y: float) -> Tuple[float, float]:
+        return (x - b_minx) / src_res, (b_maxy - y) / src_res
 
-    rectified = canvas_3857.transform((total_w, total_h), Image.QUAD, tuple(quad_data), resample=Image.BICUBIC)
+    rectified = _warp_to_target_grid(canvas_3857, t_3857, bbox_tuple, total_w, total_h, to_px)
     out = io.BytesIO()
     rectified.save(out, format="TIFF")
     return out.getvalue()
@@ -2805,9 +2824,10 @@ def fetch_wms_ortho(
     timeout: int = 35
 ) -> bytes:
     """
-    Ejecuta la descarga GetMap bajo los estándares OGC WMS (1.3.0 y 1.1.1) con resolución
-    automática de proyecciones equivalentes (UTM/MGA), particionado adaptativo de teselas
-    según límites del servidor (MaxWidth/MaxHeight) y fallback universal en EPSG:3857.
+    Ejecuta la descarga GetMap bajo los estándares OGC WMS (1.3.0 y 1.1.1) SIEMPRE en el EPSG
+    exacto del plano, con particionado adaptativo de teselas según límites del servidor
+    (MaxWidth/MaxHeight). Si el servidor no admite ese EPSG, descarga en EPSG:3857 y reproyecta
+    con rigor; jamás sustituye el EPSG por otro distinto.
     """
     clean_url = wms_url.split("?")[0].strip()
     if not clean_url:
@@ -2820,56 +2840,48 @@ def fetch_wms_ortho(
     # 1. Obtener límites de dimensiones nativas del servidor WMS
     srv_w, srv_h = fetch_wms_server_limits(clean_url)
     max_tile = min(srv_w or 4000, srv_h or 4000, 4000)
-
-    # 2. Generar lista priorizada de códigos CRS compatibles
-    candidate_crss = get_compatible_crs_codes(crs_str)
     last_error = ""
 
-    # 3. Intentar con cada CRS candidato
-    for cand_crs in candidate_crss:
-        # Petición directa si entra en los límites del servidor
-        if ancho_px <= max_tile and alto_px <= max_tile:
-            ok, err_msg, raw_bytes, img_obj = fetch_single_wms_call(
-                session, clean_url, wms_layer, cand_crs, bbox_buf, ancho_px, alto_px, timeout=timeout
-            )
-            if ok:
-                if raw_bytes and (raw_bytes.startswith(b"II*\x00") or raw_bytes.startswith(b"MM\x00*")):
-                    return raw_bytes
-                out_tif = io.BytesIO()
-                img_obj.save(out_tif, format="TIFF")
-                return out_tif.getvalue()
+    # 2. Petición directa en el EPSG del plano si entra en los límites del servidor
+    if ancho_px <= max_tile and alto_px <= max_tile:
+        ok, err_msg, raw_bytes, img_obj = fetch_single_wms_call(
+            session, clean_url, wms_layer, crs_str, bbox_buf, ancho_px, alto_px, timeout=timeout
+        )
+        if ok:
+            if raw_bytes and (raw_bytes.startswith(b"II*\x00") or raw_bytes.startswith(b"MM\x00*")):
+                return raw_bytes
+            out_tif = io.BytesIO()
+            img_obj.save(out_tif, format="TIFF")
+            return out_tif.getvalue()
 
-            last_error = err_msg
-            if "invalidcrs" in err_msg.lower():
-                continue
+        last_error = err_msg
+        # Comprobar si el servidor impone un límite de dimensiones no declarado en GetCapabilities
+        m_lim = re.search(r"(?:exceeds supported maximum|greater than maximum supported|maximum allowed width|maxwidth)\s*(\d+)", err_msg, re.I)
+        if m_lim:
+            max_tile = min(max_tile, int(m_lim.group(1)))
 
-            # Comprobar si el servidor impone un límite de dimensiones no declarado en GetCapabilities
-            m_lim = re.search(r"(?:exceeds supported maximum|greater than maximum supported|maximum allowed width|maxwidth)\s*(\d+)", err_msg, re.I)
-            if m_lim:
-                max_tile = min(max_tile, int(m_lim.group(1)))
+    # 3. Subparticionado en cuadrícula concurrente si excede el límite del servidor
+    if (ancho_px > max_tile or alto_px > max_tile) and not _is_crs_error(last_error):
+        ok_t, err_t, canvas = fetch_wms_tiled_subblocks(
+            session, clean_url, wms_layer, crs_str, bbox_buf, ancho_px, alto_px, max_tile_side=max_tile, timeout=timeout
+        )
+        if ok_t and canvas:
+            out_tif = io.BytesIO()
+            canvas.save(out_tif, format="TIFF")
+            return out_tif.getvalue()
+        last_error = err_t
 
-        # Subparticionado en cuadrícula concurrente si excede el límite del servidor
-        if ancho_px > max_tile or alto_px > max_tile:
-            ok_t, err_t, canvas = fetch_wms_tiled_subblocks(
-                session, clean_url, wms_layer, cand_crs, bbox_buf, ancho_px, alto_px, max_tile_side=max_tile, timeout=timeout
-            )
-            if ok_t and canvas:
-                out_tif = io.BytesIO()
-                canvas.save(out_tif, format="TIFF")
-                return out_tif.getvalue()
-
-            last_error = err_t
-            if "invalidcrs" in err_t.lower():
-                continue
-
-    # 4. Fallback universal en EPSG:3857 con rectificación si las proyecciones UTM fueron rechazadas
-    if "invalidcrs" in last_error.lower():
+    # 4. El servidor no admite el EPSG del plano: descargar en EPSG:3857 y reproyectar con rigor
+    if _is_crs_error(last_error) and crs_str.strip().upper() != "EPSG:3857":
         try:
             return fetch_wms_rectified_3857(
                 session, clean_url, wms_layer, crs_str, bbox_buf, ancho_px, alto_px, max_tile_side=max_tile, timeout=timeout
             )
         except Exception as e_3857:
-            last_error = f"Fallo en rectificación EPSG:3857: {e_3857}"
+            last_error = (
+                f"El servidor no admite {crs_str} y tampoco se pudo descargar en EPSG:3857 para reproyectar ({e_3857}). "
+                f"Comprueba en la barra lateral qué EPSG admite este servidor y configúralo manualmente."
+            )
 
     # 5. Diagnóstico guiado si la capa no existe en el servidor
     if "LayerNotDefined" in last_error or "unacceptable layer names" in last_error.lower():
@@ -2887,6 +2899,18 @@ def fetch_wms_ortho(
     raise ValueError(f"Servidor WMS ({host}): {last_error or 'No fue posible obtener imagen en los formatos disponibles (TIFF/PNG/JPEG)'}")
 
 
+# Zoom máximo con imagen REAL garantizada en Google / Esri. Por encima (z20, z21) ambos servidores
+# devuelven en muchas zonas (ej. Madrid, Soria, Sevilla) teselas que son solo una ampliación del
+# zoom 19, sin más detalle. z19 ≈ 0.23 m/px en España y ≈ 0.30 m/px en el ecuador.
+XYZ_MAX_ZOOM = 19
+XYZ_MAX_TILES = 2500       # Protección de memoria: ~2500 teselas = lienzo de ~12.800 px de lado
+
+
+def xyz_native_resolution(lat_deg: float, zoom: int) -> float:
+    """Tamaño de píxel real sobre el terreno (m/px) de una tesela Web Mercator a esa latitud y zoom."""
+    return 156543.03392 * math.cos(math.radians(lat_deg)) / (2 ** zoom)
+
+
 def fetch_xyz_ortho(
     session: requests.Session,
     tile_url_template: str,
@@ -2894,81 +2918,74 @@ def fetch_xyz_ortho(
     bbox_buf: Tuple[float, float, float, float],
     ancho_px: int,
     alto_px: int,
-    timeout: int = 25
+    timeout: int = 25,
+    max_zoom: int = XYZ_MAX_ZOOM
 ) -> bytes:
     """
-    Descarga ortofotografía satelital desde servidores de teselas XYZ estándar (Google Maps / Esri)
-    en Web Mercator (EPSG:3857) y rectifica con precisión subpíxel al Bounding Box y resolución
-    exactos del sistema de coordenadas local del dibujo (EPSG:25830, etc.), retornando un archivo TIFF.
+    Descarga ortofotografía de servidores de teselas XYZ (Google / Esri) en Web Mercator y la
+    reproyecta (malla pyproj) al encuadre y resolución exactos del plano.
+
+    Garantía de resolución: se elige el zoom cuya resolución sobre el terreno es IGUAL O MÁS FINA
+    que la pedida en todo el recuadro. Nunca se baja de zoom para ahorrar teselas: si el servicio
+    no tiene imagen a ese zoom en la zona, o el ámbito es demasiado grande, se lanza un error claro
+    en lugar de entregar una imagen ampliada de menor detalle.
     """
     ancho_px = min(4000, max(1, int(ancho_px)))
     alto_px = min(4000, max(1, int(alto_px)))
+
+    # Esri devuelve una imagen gris "Map data not yet available" con HTTP 200 donde no hay datos;
+    # con blankTile=false responde 404 y podemos detectarlo.
+    if "arcgisonline.com" in tile_url_template and "blanktile" not in tile_url_template.lower():
+        tile_url_template += ("&" if "?" in tile_url_template else "?") + "blankTile=false"
 
     t_3857 = Transformer.from_crs(crs_str, "EPSG:3857", always_xy=True)
     t_4326 = Transformer.from_crs(crs_str, "EPSG:4326", always_xy=True)
 
     minx, miny, maxx, maxy = bbox_buf
-    target_res_x = (maxx - minx) / ancho_px
-    target_res_y = (maxy - miny) / alto_px
-    target_res = min(target_res_x, target_res_y)
+    target_res = min((maxx - minx) / ancho_px, (maxy - miny) / alto_px)
+    if target_res <= 0:
+        raise ValueError("Encuadre de descarga no válido (tamaño cero).")
 
-    lon_c, lat_c = t_4326.transform((minx + maxx) / 2.0, (miny + maxy) / 2.0)
-    cos_lat = max(0.05, math.cos(math.radians(lat_c)))
+    # Peor caso: el punto más cercano al ecuador es donde una tesela tiene píxeles más gruesos.
+    _, lats = t_4326.transform(
+        [minx, minx, maxx, maxx, (minx + maxx) / 2], [miny, maxy, miny, maxy, (miny + maxy) / 2]
+    )
+    lat_worst = 0.0 if min(lats) <= 0.0 <= max(lats) else min(lats, key=abs)
 
-    # Resolución en el ecuador a Zoom 0 es 156543.03392 m/px
-    if target_res > 0:
-        raw_zoom = math.log2((156543.03392 * cos_lat) / target_res)
-        zoom = round(raw_zoom)
-    else:
-        zoom = 18
-    zoom = max(1, min(20, int(zoom)))
-
-    # 4 esquinas del recuadro proyectado en UTM: UL, LL, LR, UR
-    corners = [
-        (minx, maxy),  # Upper-Left
-        (minx, miny),  # Lower-Left
-        (maxx, miny),  # Lower-Right
-        (maxx, maxy)   # Upper-Right
-    ]
-    corners_3857 = [t_3857.transform(x, y) for x, y in corners]
+    zoom = max(0, math.ceil(math.log2(156543.03392 * math.cos(math.radians(lat_worst)) / target_res) - 1e-9))
+    if zoom > max_zoom:
+        raise ValueError(
+            f"La resolución pedida ({target_res:.3f} m/px) es más fina que la máxima con imagen real garantizada "
+            f"en este servicio aquí (≈ {xyz_native_resolution(lat_worst, max_zoom):.3f} m/px). Por encima, Google/Esri "
+            f"solo entregan ampliaciones sin más detalle. Elige una resolución igual o mayor, o usa la "
+            f"ortofoto PNOA del IGN (hasta 0.15–0.25 m/px reales en España)."
+        )
+    native_res = xyz_native_resolution(lat_worst, zoom)
 
     origin_shift = 20037508.342789244
+    s_world = 256.0 * (2 ** zoom)
 
-    def get_pixel_coords(z_level: int):
-        s_world = 256.0 * (2 ** z_level)
-        px_list = []
-        for x, y in corners_3857:
-            px = (x + origin_shift) / (2.0 * origin_shift) * s_world
-            py = (origin_shift - y) / (2.0 * origin_shift) * s_world
-            px_list.append((px, py))
-        return px_list
+    def merc_to_world_px(x: float, y: float) -> Tuple[float, float]:
+        return (x + origin_shift) / (2.0 * origin_shift) * s_world, (origin_shift - y) / (2.0 * origin_shift) * s_world
 
-    px_corners = get_pixel_coords(zoom)
-    min_px_x = min(p[0] for p in px_corners)
-    max_px_x = max(p[0] for p in px_corners)
-    min_px_y = min(p[1] for p in px_corners)
-    max_px_y = max(p[1] for p in px_corners)
+    b_minx, b_miny, b_maxx, b_maxy = _densified_bounds(t_3857, bbox_buf)
+    wx0, wy0 = merc_to_world_px(b_minx, b_maxy)
+    wx1, wy1 = merc_to_world_px(b_maxx, b_miny)
+    n_world = 2 ** zoom
+    tile_x_min = max(0, int(math.floor(wx0 / 256.0)) - 1)
+    tile_x_max = min(n_world - 1, int(math.floor(wx1 / 256.0)) + 1)
+    tile_y_min = max(0, int(math.floor(wy0 / 256.0)) - 1)
+    tile_y_max = min(n_world - 1, int(math.floor(wy1 / 256.0)) + 1)
 
-    tile_x_min = int(math.floor(min_px_x / 256.0))
-    tile_x_max = int(math.floor(max_px_x / 256.0))
-    tile_y_min = int(math.floor(min_px_y / 256.0))
-    tile_y_max = int(math.floor(max_px_y / 256.0))
+    n_tiles = (tile_x_max - tile_x_min + 1) * (tile_y_max - tile_y_min + 1)
+    if n_tiles > XYZ_MAX_TILES:
+        raise ValueError(
+            f"El ámbito requiere {n_tiles} teselas a zoom {zoom} (≈{native_res:.3f} m/px), por encima del límite de "
+            f"{XYZ_MAX_TILES}. Usa el modo 'Dividir en teselas' o reduce el ámbito; no se rebaja la resolución."
+        )
 
-    # Control de seguridad: si son más de 64 teselas, retroceder nivel de zoom
-    while (tile_x_max - tile_x_min + 1) * (tile_y_max - tile_y_min + 1) > 64 and zoom > 2:
-        zoom -= 1
-        px_corners = get_pixel_coords(zoom)
-        min_px_x = min(p[0] for p in px_corners)
-        max_px_x = max(p[0] for p in px_corners)
-        min_px_y = min(p[1] for p in px_corners)
-        max_px_y = max(p[1] for p in px_corners)
-        tile_x_min = int(math.floor(min_px_x / 256.0))
-        tile_x_max = int(math.floor(max_px_x / 256.0))
-        tile_y_min = int(math.floor(min_px_y / 256.0))
-        tile_y_max = int(math.floor(max_px_y / 256.0))
-
-    canvas_w = max(256, (tile_x_max - tile_x_min + 1) * 256)
-    canvas_h = max(256, (tile_y_max - tile_y_min + 1) * 256)
+    canvas_w = (tile_x_max - tile_x_min + 1) * 256
+    canvas_h = (tile_y_max - tile_y_min + 1) * 256
     canvas = Image.new("RGB", (canvas_w, canvas_h), (230, 230, 230))
 
     def fetch_single_tile(tx, ty):
@@ -2986,32 +3003,39 @@ def fetch_xyz_ortho(
             pass
         return tx, ty, None
 
+    # Solo son obligatorias las teselas que tocan el recuadro; las del margen de seguridad no.
+    req_x0, req_x1 = int(math.floor(wx0 / 256.0)), int(math.floor(wx1 / 256.0))
+    req_y0, req_y1 = int(math.floor(wy0 / 256.0)), int(math.floor(wy1 / 256.0))
+    missing_required = 0
+
     tile_coords = [(tx, ty) for ty in range(tile_y_min, tile_y_max + 1) for tx in range(tile_x_min, tile_x_max + 1)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(tile_coords) or 1)) as pool:
         futures = [pool.submit(fetch_single_tile, tx, ty) for tx, ty in tile_coords]
         for fut in concurrent.futures.as_completed(futures):
             tx, ty, data = fut.result()
+            pasted = False
             if data:
                 try:
                     img = Image.open(io.BytesIO(data)).convert("RGB")
-                    cx = (tx - tile_x_min) * 256
-                    cy = (ty - tile_y_min) * 256
-                    canvas.paste(img, (cx, cy))
+                    canvas.paste(img, ((tx - tile_x_min) * 256, (ty - tile_y_min) * 256))
+                    pasted = True
                 except Exception:
                     pass
+            if not pasted and req_x0 <= tx <= req_x1 and req_y0 <= ty <= req_y1:
+                missing_required += 1
 
-    # Coordenadas relativas en el lienzo para las 4 esquinas: UL, LL, LR, UR
-    quad_data = []
-    for px, py in px_corners:
-        quad_data.append(px - (tile_x_min * 256.0))
-        quad_data.append(py - (tile_y_min * 256.0))
+    if missing_required:
+        raise ValueError(
+            f"El servicio no tiene imagen a zoom {zoom} (≈{native_res:.3f} m/px) en {missing_required} tesela(s) de esta zona. "
+            f"No se entrega una imagen de menor detalle: elige una resolución más gruesa "
+            f"(≥ {native_res * 2:.2f} m/px) o prueba otro servicio."
+        )
 
-    rectified = canvas.transform(
-        (ancho_px, alto_px),
-        Image.QUAD,
-        tuple(quad_data),
-        resample=Image.BICUBIC
-    )
+    def to_canvas_px(x: float, y: float) -> Tuple[float, float]:
+        wx, wy = merc_to_world_px(x, y)
+        return wx - tile_x_min * 256.0, wy - tile_y_min * 256.0
+
+    rectified = _warp_to_target_grid(canvas, t_3857, bbox_buf, ancho_px, alto_px, to_canvas_px)
 
     out_buf = io.BytesIO()
     rectified.save(out_buf, format="TIFF")
@@ -3648,73 +3672,205 @@ def render_ui():
             background-color: rgba(56, 189, 248, 0.22) !important;
             color: #38bdf8 !important;
         }
+
+        /* Tooltip flotante idéntico a la captura 2 */
+        #custom-floating-tooltip {
+            position: fixed !important;
+            z-index: 2147483647 !important;
+            pointer-events: none !important;
+            background-color: #e5e5e5 !important;
+            color: #171717 !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+            font-size: 13.5px !important;
+            font-weight: 500 !important;
+            line-height: 1.35 !important;
+            letter-spacing: -0.01em !important;
+            padding: 8px 14px !important;
+            border-radius: 10px !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.25) !important;
+            border: 1px solid rgba(255, 255, 255, 0.25) !important;
+            max-width: 440px !important;
+            min-width: 140px !important;
+            word-break: break-word !important;
+            white-space: normal !important;
+            opacity: 0;
+            visibility: hidden;
+            transform: scale(0.96);
+            transition: opacity 0.12s cubic-bezier(0.16, 1, 0.3, 1), transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.12s !important;
+        }
+        #custom-floating-tooltip.visible {
+            opacity: 1 !important;
+            visibility: visible !important;
+            transform: scale(1) !important;
+        }
+
+        /* Lista desplegable virtual de Streamlit */
+        div[data-testid="stSelectboxVirtualDropdown"] {
+            border-radius: 10px !important;
+            box-shadow: 0 16px 45px rgba(0, 0, 0, 0.8), 0 0 20px rgba(56, 189, 248, 0.25) !important;
+            border: 1px solid rgba(56, 189, 248, 0.4) !important;
+            background-color: #0b1329 !important;
+        }
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+        div[data-testid="stSelectboxVirtualDropdown"] [data-item-hl]:hover {
+            background-color: rgba(56, 189, 248, 0.18) !important;
+            color: #38bdf8 !important;
+        }
     </style>
     """, unsafe_allow_html=True)
 
-    components.html("""
+    # Inyección del Tooltip dinámico en el DOM principal
+    st.html("""
     <script>
     (function() {
-        const doc = window.parent.document;
-        if (!doc) return;
+        const doc = (function() {
+            try {
+                if (window.parent && window.parent.document && window.parent.document.body) {
+                    return window.parent.document;
+                }
+            } catch(e) {}
+            return document;
+        })();
 
-        // Inyectar estilos directamente en el head del documento principal
-        if (!doc.getElementById('_epsg_dropdown_style')) {
-            const st = doc.createElement('style');
-            st.id = '_epsg_dropdown_style';
-            st.innerHTML = `
-                div[data-baseweb="popover"],
-                div[data-baseweb="popover"] > div,
-                div[data-baseweb="popover"] ul,
-                div[data-baseweb="popover"] ul[role="listbox"] {
-                    min-width: 520px !important;
-                    max-width: 850px !important;
-                    width: max-content !important;
-                    box-shadow: 0 16px 45px rgba(0, 0, 0, 0.9), 0 0 24px rgba(56, 189, 248, 0.4) !important;
-                    border: 1.5px solid rgba(56, 189, 248, 0.55) !important;
-                    border-radius: 12px !important;
-                    background-color: #0b1329 !important;
-                    z-index: 9999999 !important;
+        const win = (function() {
+            try {
+                if (window.parent && window.parent.window) {
+                    return window.parent.window;
                 }
-                div[data-baseweb="popover"] li[role="option"] {
-                    white-space: normal !important;
-                    word-break: break-word !important;
-                    overflow: visible !important;
-                    padding: 10px 14px !important;
-                    line-height: 1.4 !important;
-                    font-size: 13px !important;
-                    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-                    cursor: pointer !important;
-                }
-                div[data-baseweb="popover"] li[role="option"] * {
-                    white-space: normal !important;
-                    word-break: break-word !important;
-                    overflow: visible !important;
-                    text-overflow: unset !important;
-                }
-                div[data-baseweb="popover"] li[role="option"]:hover {
-                    background-color: rgba(56, 189, 248, 0.22) !important;
-                    color: #38bdf8 !important;
-                }
-            `;
-            doc.head.appendChild(st);
-        }
+            } catch(e) {}
+            return window;
+        })();
 
-        // Listener para asignar tooltip nativo completo en hover
-        if (!window.parent._epsg_tooltip_installed) {
-            window.parent._epsg_tooltip_installed = true;
-            doc.addEventListener('mouseover', function(e) {
-                const el = e.target.closest('li[role="option"], div[data-baseweb="select"]');
-                if (el) {
-                    const fullText = (el.innerText || el.textContent || '').trim();
-                    if (fullText && el.getAttribute('title') !== fullText) {
-                        el.setAttribute('title', fullText);
+        function initTooltip() {
+            if (!doc || !doc.body) return;
+
+            let tooltip = doc.getElementById('custom-floating-tooltip');
+            if (!tooltip) {
+                tooltip = doc.createElement('div');
+                tooltip.id = 'custom-floating-tooltip';
+                doc.body.appendChild(tooltip);
+            }
+
+            if (win.__custom_floating_tooltip_installed) return;
+            win.__custom_floating_tooltip_installed = true;
+
+            let currentAnchor = null;
+
+            function hideTooltip() {
+                currentAnchor = null;
+                if (tooltip) tooltip.classList.remove('visible');
+            }
+
+            function showTooltipFor(anchor, text) {
+                if (!text || text.length < 3) return hideTooltip();
+                if (currentAnchor === anchor && tooltip.classList.contains('visible')) return;
+
+                currentAnchor = anchor;
+                tooltip.textContent = text;
+                tooltip.classList.add('visible');
+
+                if (anchor && anchor.hasAttribute && anchor.hasAttribute('title')) {
+                    anchor.removeAttribute('title');
+                }
+
+                const rect = anchor.getBoundingClientRect();
+                const tipWidth = tooltip.offsetWidth || 300;
+                const tipHeight = tooltip.offsetHeight || 44;
+
+                // Posición horizontal: a la derecha del elemento (estilo captura 2)
+                let left = rect.right + 12;
+                if (left + tipWidth > win.innerWidth - 12) {
+                    left = rect.left - tipWidth - 12;
+                }
+                left = Math.max(12, Math.min(left, win.innerWidth - tipWidth - 12));
+
+                // Posición vertical: centrado verticalmente respecto al elemento
+                let top = rect.top + (rect.height / 2) - (tipHeight / 2);
+                top = Math.max(12, Math.min(top, win.innerHeight - tipHeight - 12));
+
+                tooltip.style.left = Math.round(left) + 'px';
+                tooltip.style.top = Math.round(top) + 'px';
+            }
+
+            function findTargetInfo(el) {
+                if (!el || el === doc.body || el === doc.documentElement) return null;
+
+                // 1. Opción dentro de lista desplegable abierta (virtual dropdown de Streamlit o BaseWeb)
+                const dropdown = el.closest('[data-testid="stSelectboxVirtualDropdown"], [data-baseweb="popover"], ul[role="listbox"], [role="listbox"]');
+                if (dropdown) {
+                    const item = el.closest('[data-item-hl], [role="option"], li, [textvalue], [tabindex="0"], [tabindex="-1"]') || (el !== dropdown ? el : null);
+                    if (item) {
+                        let text = item.getAttribute('textvalue') ||
+                                   item.getAttribute('textValue') ||
+                                   item.getAttribute('aria-label') ||
+                                   item.innerText ||
+                                   item.textContent || '';
+                        text = text.replace(/\\s+/g, ' ').trim();
+                        if (text && text.length > 0 && text !== 'No results') {
+                            return { anchor: item, text: text };
+                        }
                     }
                 }
+
+                // 2. Selectbox cerrado (muestra la opción seleccionada)
+                const selectbox = el.closest('[data-testid="stSelectbox"], [data-baseweb="select"]');
+                if (selectbox) {
+                    // Si está sobre la etiqueta o el icono de ayuda, ignorar
+                    if (el.closest('label, [data-testid="stWidgetLabel"], [data-testid="stTooltipHoverTarget"]')) {
+                        return null;
+                    }
+                    const input = selectbox.querySelector('input');
+                    if (input && input.value && input.value.trim()) {
+                        const anchor = input.closest('div[role="combobox"]') || input.parentElement || input;
+                        return { anchor: anchor, text: input.value.replace(/\\s+/g, ' ').trim() };
+                    }
+                    const valDiv = selectbox.querySelector('[role="combobox"], [data-baseweb="select"] > div');
+                    if (valDiv) {
+                        const text = (valDiv.innerText || valDiv.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (text && text.length > 5) {
+                            return { anchor: valDiv, text: text };
+                        }
+                    }
+                }
+
+                return null;
+            }
+
+            doc.addEventListener('mouseover', function(e) {
+                const info = findTargetInfo(e.target);
+                if (info) {
+                    showTooltipFor(info.anchor, info.text);
+                } else {
+                    hideTooltip();
+                }
             }, true);
+
+            doc.addEventListener('mouseout', function(e) {
+                if (!e.relatedTarget || !e.relatedTarget.closest) {
+                    hideTooltip();
+                    return;
+                }
+                const inRel = e.relatedTarget.closest('[data-testid="stSelectboxVirtualDropdown"], [data-baseweb="popover"], [data-testid="stSelectbox"], [data-baseweb="select"]');
+                if (!inRel) {
+                    hideTooltip();
+                }
+            }, true);
+
+            win.addEventListener('scroll', hideTooltip, true);
+            doc.addEventListener('click', hideTooltip, true);
+            doc.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') hideTooltip();
+            }, true);
+        }
+
+        if (doc.readyState === 'loading') {
+            doc.addEventListener('DOMContentLoaded', initTooltip);
+        } else {
+            initTooltip();
         }
     })();
     </script>
-    """, height=0, width=0)
+    """, unsafe_allow_javascript=True)
 
     # Sincronización segura de estados pendientes antes de instanciar widgets de Streamlit
     if "pending_map_center" in st.session_state:
@@ -3756,29 +3912,59 @@ def render_ui():
         st.session_state["sidebar_epsg_input"] = str(st.session_state["active_epsg_code"])
     if "sidebar_epsg_num_search" not in st.session_state:
         st.session_state["sidebar_epsg_num_search"] = ""
+    if "epsg_manually_selected" not in st.session_state:
+        st.session_state["epsg_manually_selected"] = False
 
     # Callbacks de sincronización bidireccional segura para los widgets de coordenadas
     def _on_sidebar_epsg_num_search_change():
-        raw_val = st.session_state.get("sidebar_epsg_num_search", "").strip().upper().replace("EPSG:", "").strip()
+        raw_search = st.session_state.get("sidebar_epsg_num_search", "").strip()
+        raw_val = raw_search.upper().replace("EPSG:", "").strip()
         if raw_val.isdigit():
             num_code = int(raw_val)
             try:
                 _ = CRS.from_epsg(num_code)
                 st.session_state["active_epsg_code"] = num_code
+                st.session_state["sidebar_epsg_input"] = str(num_code)
+                st.session_state["epsg_manually_selected"] = True
                 spain_codes = {25828, 25829, 25830, 25831, 25832, 23028, 23029, 23030, 23031, 4258, 4230, 32628}
                 if num_code in spain_codes:
                     st.session_state["dismiss_pnoa_notice"] = False
                 if "sidebar_epsg_select_widget" in st.session_state:
                     del st.session_state["sidebar_epsg_select_widget"]
                 st.session_state["sidebar_epsg_search_error"] = None
+                st.session_state["gps_auto_locate_active"] = False
                 st.session_state["active_map_center"] = get_crs_default_center(f"EPSG:{num_code}")
-                st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
+                if not st.session_state.get("persisted_drawings"):
+                    st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
             except Exception:
                 st.session_state["sidebar_epsg_search_error"] = f"⚠️ El código EPSG:{num_code} no existe en la base de datos oficial."
         elif raw_val:
             st.session_state["sidebar_epsg_search_error"] = None
             if "sidebar_epsg_select_widget" in st.session_state:
                 del st.session_state["sidebar_epsg_select_widget"]
+            matched_opts, matched_idx = get_epsg_dropdown_options(
+                filter_mode=st.session_state.get("epsg_view_mode") or "🌐 Todos (7.200+)",
+                active_code=st.session_state.get("active_epsg_code", 25830),
+                custom_list=load_custom_epsgs(),
+                detected_country=st.session_state.get("detected_zone_country"),
+                search_query=raw_search,
+            )
+            if matched_opts and not str(matched_opts[0]).startswith("⚠️"):
+                chosen_code = extract_epsg_code(matched_opts[matched_idx])
+                if chosen_code is not None:
+                    prev_code = st.session_state.get("active_epsg_code", 25830)
+                    st.session_state["active_epsg_code"] = chosen_code
+                    st.session_state["sidebar_epsg_input"] = str(chosen_code)
+                    st.session_state["epsg_manually_selected"] = True
+                    spain_codes = {25828, 25829, 25830, 25831, 25832, 23028, 23029, 23030, 23031, 4258, 4230, 32628}
+                    if isinstance(chosen_code, int) and chosen_code in spain_codes:
+                        st.session_state["dismiss_pnoa_notice"] = False
+                    if str(chosen_code) != str(prev_code):
+                        crs_arg = f"EPSG:{chosen_code}" if str(chosen_code).isdigit() else str(chosen_code)
+                        st.session_state["gps_auto_locate_active"] = False
+                        st.session_state["active_map_center"] = get_crs_default_center(crs_arg)
+                        if not st.session_state.get("persisted_drawings"):
+                            st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
         else:
             st.session_state["sidebar_epsg_search_error"] = None
             if "sidebar_epsg_select_widget" in st.session_state:
@@ -3786,16 +3972,21 @@ def render_ui():
 
     def _on_sidebar_epsg_select_change():
         selected_item = st.session_state.get("sidebar_epsg_select_widget")
-        if selected_item:
+        if selected_item and not str(selected_item).startswith("⚠️"):
             parsed_code = extract_epsg_code(selected_item)
             if parsed_code is not None:
                 st.session_state["active_epsg_code"] = parsed_code
+                st.session_state["sidebar_epsg_input"] = str(parsed_code)
+                st.session_state["epsg_manually_selected"] = True
                 st.session_state["sidebar_epsg_search_error"] = None
                 spain_codes = {25828, 25829, 25830, 25831, 25832, 23028, 23029, 23030, 23031, 4258, 4230, 32628}
                 if isinstance(parsed_code, int) and parsed_code in spain_codes:
                     st.session_state["dismiss_pnoa_notice"] = False
-                st.session_state["active_map_center"] = get_crs_default_center(f"EPSG:{parsed_code}")
-                st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
+                crs_arg = f"EPSG:{parsed_code}" if str(parsed_code).isdigit() else str(parsed_code)
+                st.session_state["gps_auto_locate_active"] = False
+                st.session_state["active_map_center"] = get_crs_default_center(crs_arg)
+                if not st.session_state.get("persisted_drawings"):
+                    st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
 
     def _on_epsg_view_mode_change():
         if "sidebar_epsg_select_widget" in st.session_state:
@@ -3841,6 +4032,8 @@ def render_ui():
         help="Elige qué conjunto de sistemas EPSG desplegar. Se acota automáticamente al país detectado en tu plano o archivo.",
         on_change=_on_epsg_view_mode_change
     )
+    if not epsg_filter_view:
+        epsg_filter_view = default_pill
 
     curr_active_code = st.session_state.get("active_epsg_code", 25830)
 
@@ -3910,6 +4103,12 @@ def render_ui():
         on_change=_on_sidebar_epsg_select_change
     )
 
+    if selected_epsg_item and not str(selected_epsg_item).startswith("⚠️"):
+        _sync_code = extract_epsg_code(selected_epsg_item)
+        if _sync_code is not None and str(_sync_code) != str(st.session_state.get("active_epsg_code")):
+            st.session_state["active_epsg_code"] = _sync_code
+            st.session_state["sidebar_epsg_input"] = str(_sync_code)
+
     epsg_code = st.session_state.get("active_epsg_code", 25830)
     crs_str = f"EPSG:{epsg_code}" if str(epsg_code).isdigit() else str(epsg_code)
 
@@ -3976,6 +4175,7 @@ def render_ui():
                 ok, msg, entry = save_custom_epsg_entry(new_code_in, alias=new_alias_in, definition=adv_wkt_in)
                 if ok:
                     st.session_state["pending_epsg_code"] = entry["code"]
+                    st.session_state["epsg_manually_selected"] = True
                     st.success(f"✅ ¡{msg}!")
                     st.rerun()
                 else:
@@ -4050,10 +4250,16 @@ def render_ui():
         if chosen_lbl in service_labels:
             st.session_state["selected_service_idx"] = service_labels.index(chosen_lbl)
             if any(k in chosen_lbl.lower() for k in ["pnoa", "ign", "mdt"]):
-                st.session_state["active_map_center"] = (40.4168, -3.7038, 6)
-                st.session_state["active_epsg_code"] = 25830
-                st.session_state["sidebar_epsg_input"] = "25830"
-                st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
+                spain_all_codes = {25828, 25829, 25830, 25831, 25832, 23028, 23029, 23030, 23031, 4258, 4230, 32628, 4083}
+                curr_c = st.session_state.get("active_epsg_code", 25830)
+                is_already_spain = str(curr_c).isdigit() and int(curr_c) in spain_all_codes
+                has_user_geom = bool(st.session_state.get("persisted_drawings") or st.session_state.get("last_uploaded_filename"))
+                if not is_already_spain and not st.session_state.get("epsg_manually_selected") and not has_user_geom:
+                    st.session_state["active_map_center"] = (40.4168, -3.7038, 6)
+                    st.session_state["active_epsg_code"] = 25830
+                    st.session_state["sidebar_epsg_input"] = "25830"
+                    st.session_state.pop("sidebar_epsg_select_widget", None)
+                    st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
 
     if "sidebar_service_select" not in st.session_state or st.session_state["sidebar_service_select"] not in service_labels:
         st.session_state["sidebar_service_select"] = service_labels[default_serv_idx]
@@ -4268,9 +4474,9 @@ def render_ui():
     # CARGA DE ARCHIVO (DXF / SHAPEFILE / KML / KMZ)
     # ----------------------------------------------------------------------------------
     uploaded_file = st.file_uploader(
-        "📁 Carga tu plano AutoCAD (.dxf), Shapefile (.zip) o Google Earth (.kml / .kmz):",
-        type=["dxf", "kml", "kmz", "zip"],
-        help="Sube un archivo DXF con polilíneas cerradas, un archivo Shapefile comprimido en .ZIP (con .shp, .shx, .dbf, .prj), o un archivo KML / KMZ exportado desde Google Earth."
+        "📁 Carga tu plano AutoCAD (.dwg / .dxf), Shapefile (.zip) o Google Earth (.kml / .kmz):",
+        type=["dwg", "dxf", "kml", "kmz", "zip"],
+        help="Sube un archivo DWG o DXF con polilíneas cerradas, un archivo Shapefile comprimido en .ZIP (con .shp, .shx, .dbf, .prj), o un archivo KML / KMZ exportado desde Google Earth."
     )
 
     file_polygons: List[Dict[str, Any]] = []
@@ -4290,6 +4496,7 @@ def render_ui():
 
         auto_detected_code = None
         auto_detected_zone = None
+        auto_candidate_codes: List[Any] = []
 
         try:
             if ext == ".zip":
@@ -4322,9 +4529,44 @@ def render_ui():
                     recs = detect_epsg_from_lonlat(kml_centroid[0], kml_centroid[1])
                     if recs:
                         auto_detected_code = recs[0]["code"]
+                        auto_candidate_codes = [r["code"] for r in recs]
                         auto_detected_zone = identify_zone_country(rec_list=recs, centroid=kml_centroid)
 
-            elif ext == ".dxf":
+            elif ext == ".dwg":
+                converted_bytes = None
+                from ezdxf.addons import odafc
+                if odafc.is_installed():
+                    try:
+                        with st.spinner("Convirtiendo plano DWG con ODA File Converter..."):
+                            import tempfile
+                            with tempfile.NamedTemporaryFile(suffix=".dwg", delete=False) as tf:
+                                tf.write(file_bytes)
+                                temp_dwg = tf.name
+                            doc = odafc.readfile(temp_dwg)
+                            stream = io.StringIO()
+                            doc.write(stream)
+                            converted_bytes = stream.getvalue().encode("utf-8")
+                            try:
+                                os.remove(temp_dwg)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        st.error(f"Error al procesar archivo DWG con ODA: {exc}")
+                
+                if converted_bytes:
+                    file_bytes = converted_bytes
+                    ext = ".dxf"
+                else:
+                    st.warning("""
+                    📁 **Archivo AutoCAD DWG detectado:**
+                    Los archivos DWG modernos son un formato binario propietario cerrado de Autodesk.
+                    
+                    **¿Cómo usarlo?**
+                    1. **En AutoCAD / BricsCAD:** Guarda el plano como **DXF** (*Guardar como → AutoCAD 2018 DXF*). Se procesará de inmediato.
+                    2. **Para lectura directa automática:** Instala la utilidad gratuita [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter). Una vez instalada, esta app convertirá tus archivos DWG en segundo plano automáticamente.
+                    """)
+
+            if ext == ".dxf":
                 with st.spinner("Leyendo entidades del plano DXF..."):
                     file_polygons = parse_dxf_polygons(file_bytes, filename, service_tag=wms_tag)
                 dxf_bytes = file_bytes
@@ -4357,6 +4599,7 @@ def render_ui():
                     recs = detect_recommended_epsg(dxf_bounds, layer_names=dxf_layers, raw_text=raw_dxf_snippet)
                     if recs:
                         auto_detected_code = recs[0]["code"]
+                        auto_candidate_codes = [r["code"] for r in recs]
                         auto_detected_zone = identify_zone_country(rec_list=recs)
 
                 if not file_polygons:
@@ -4374,6 +4617,8 @@ def render_ui():
                 if st.session_state.get("last_auto_detected_file") != file_signature:
                     st.session_state["last_auto_detected_file"] = file_signature
                     curr_code = st.session_state.get("active_epsg_code", 25830)
+                    if st.session_state.get("epsg_manually_selected") and any(str(c) == str(curr_code) for c in auto_candidate_codes):
+                        auto_detected_code = curr_code
                     needs_rerun = False
 
                     if auto_detected_zone:
@@ -4428,6 +4673,21 @@ def render_ui():
     extracted_polygons = file_polygons + drawn_polys
     if not dxf_display_name:
         dxf_display_name = "trazado_mapa.dxf" if drawn_polys else "proyecto.dxf"
+
+    # Ubicación del plano en lon/lat para que el buscador WMS filtre por "lo que cubre mi zona"
+    project_bbox_ll = None
+    if extracted_polygons:
+        try:
+            all_b = [p["bounds"] for p in extracted_polygons if p.get("bounds")]
+            pminx, pminy = min(b[0] for b in all_b), min(b[1] for b in all_b)
+            pmaxx, pmaxy = max(b[2] for b in all_b), max(b[3] for b in all_b)
+            to_ll = Transformer.from_crs(crs_str, "EPSG:4326", always_xy=True)
+            lons, lats = to_ll.transform([pminx, pminx, pmaxx, pmaxx], [pminy, pmaxy, pminy, pmaxy])
+            if all(math.isfinite(v) for v in list(lons) + list(lats)):
+                project_bbox_ll = (min(lons), min(lats), max(lons), max(lats))
+        except Exception:
+            project_bbox_ll = None
+    st.session_state["wms_project_bbox_ll"] = project_bbox_ll
 
     # ----------------------------------------------------------------------------------
     # BOTÓN FLOTANTE EN ESQUINA INFERIOR DERECHA (ASISTENTE WMS MUNDIAL)
@@ -4520,19 +4780,21 @@ def render_ui():
         c_gps, c_clear = st.columns(2)
         with c_gps:
             if st.button("📍 Mi GPS", width="stretch", help="Centra el mapa en las coordenadas GPS de tu navegador"):
-                st.session_state["locate_trigger"] = True
+                st.session_state["gps_auto_locate_active"] = True
                 st.session_state["draw_only_mode"] = True
+                st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
                 st.rerun()
         with c_clear:
             if st.session_state.get("persisted_drawings"):
                 if st.button("🗑️ Borrar", width="stretch", help="Elimina los polígonos dibujados manualmente"):
                     st.session_state["persisted_drawings"] = []
+                    st.session_state["gps_auto_locate_active"] = False
                     st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
                     st.session_state["processed_zip_data"] = None
                     st.rerun()
 
     draw_ver = st.session_state.get("draw_version", 0)
-    auto_locate = st.session_state.pop("locate_trigger", False)
+    auto_locate = bool(st.session_state.get("gps_auto_locate_active", False)) and not bool(extracted_polygons)
 
     preview_map = generate_preview_map(
         polygons=extracted_polygons if extracted_polygons else None,
@@ -4572,6 +4834,29 @@ def render_ui():
             if any_added:
                 st.session_state["persisted_drawings"] = saved_drawings
                 st.session_state["draw_only_mode"] = True
+                st.session_state["gps_auto_locate_active"] = False
+                # Recordar el centroide real trazado y autodetectar EPSG si el usuario no eligió uno manualmente
+                try:
+                    last_geom = saved_drawings[-1].get("geometry", {})
+                    last_coords = last_geom.get("coordinates", [])
+                    ring = last_coords[0] if last_geom.get("type") == "Polygon" and last_coords else (
+                        last_coords[0][0] if last_geom.get("type") == "MultiPolygon" and last_coords else []
+                    )
+                    if ring:
+                        lon_c = sum(float(pt[0]) for pt in ring) / len(ring)
+                        lat_c = sum(float(pt[1]) for pt in ring) / len(ring)
+                        st.session_state["active_map_center"] = (lat_c, lon_c, 15)
+                        if not st.session_state.get("epsg_manually_selected", False):
+                            d_recs = detect_epsg_from_lonlat(lon_c, lat_c)
+                            if d_recs:
+                                d_code = d_recs[0]["code"]
+                                d_zone = identify_zone_country(rec_list=d_recs, centroid=(lon_c, lat_c))
+                                if d_zone:
+                                    st.session_state["pending_detected_zone"] = d_zone
+                                if str(d_code) != str(st.session_state.get("active_epsg_code", 25830)):
+                                    st.session_state["pending_epsg_code"] = d_code
+                except Exception:
+                    pass
                 st.rerun()
     else:
         st.info("ℹ️ No fue posible proyectar las geometrías sobre el mapa. Comprueba que el CRS coincida con las coordenadas del plano.")
@@ -4614,17 +4899,56 @@ def render_ui():
         col_m4.metric("Capas CAD", len(layers_found), help="Capas o fuentes detectadas en el plano")
         col_m5.metric("Proyección (CRS)", crs_str, help=f"Sistema cartográfico activo: {crs_str}")
 
-        # Inicializar y sincronizar el estado de la tabla (desacoplada de wms_tag para no reiniciar selecciones al cambiar servicio)
+        # Inicializar y sincronizar el estado de la tabla preservando personalizaciones al cambiar EPSG o resolución
+        geom_overrides_key = f"overrides_{dxf_display_name}_{len(extracted_polygons)}"
+        if geom_overrides_key not in st.session_state:
+            st.session_state[geom_overrides_key] = {}
+        saved_overrides: Dict[Any, Dict[str, Any]] = st.session_state[geom_overrides_key]
+
         state_key = f"df_{dxf_display_name}_{len(extracted_polygons)}_{crs_str}"
         if state_key not in st.session_state:
             table_data = []
             for p in extracted_polygons:
                 row_copy = dict(p)
                 row_copy.pop("pts", None)
+                pid = row_copy.get("id")
+                if pid in saved_overrides:
+                    ovr = saved_overrides[pid]
+                    if "incluir" in ovr:
+                        row_copy["incluir"] = ovr["incluir"]
+                    if "resolucion_m_px" in ovr:
+                        row_copy["resolucion_m_px"] = ovr["resolucion_m_px"]
+                    if "nombre_archivo" in ovr and ovr["nombre_archivo"]:
+                        row_copy["nombre_archivo"] = ovr["nombre_archivo"]
                 table_data.append(row_copy)
             st.session_state[state_key] = pd.DataFrame(table_data)
 
         active_df = st.session_state[state_key]
+        editor_ver = st.session_state.get(f"ver_{state_key}", 0)
+        editor_widget_key = f"editor_{state_key}_{editor_ver}"
+
+        live_df = active_df.copy()
+        raw_editor_state = st.session_state.get(editor_widget_key)
+        if isinstance(raw_editor_state, dict):
+            for r_idx_raw, r_changes in raw_editor_state.get("edited_rows", {}).items():
+                try:
+                    r_pos = int(r_idx_raw)
+                    if 0 <= r_pos < len(live_df) and isinstance(r_changes, dict):
+                        for col_k, col_v in r_changes.items():
+                            if col_k in live_df.columns and col_v is not None:
+                                live_df.iat[r_pos, live_df.columns.get_loc(col_k)] = col_v
+                except Exception:
+                    pass
+
+        def _persist_df_overrides(df_obj: pd.DataFrame) -> None:
+            ovr_map = dict(st.session_state.get(geom_overrides_key, {}))
+            for _, r_it in df_obj.iterrows():
+                ovr_map[r_it["id"]] = {
+                    "incluir": bool(r_it["incluir"]),
+                    "resolucion_m_px": float(r_it["resolucion_m_px"]),
+                    "nombre_archivo": str(r_it["nombre_archivo"]),
+                }
+            st.session_state[geom_overrides_key] = ovr_map
 
         st.markdown("---")
         st.markdown("### 📋 Personalización de Polígonos y Recomendación de Calidad")
@@ -4672,8 +4996,8 @@ def render_ui():
             btn_apply_rec = st.button("🪄 Calidad sugerida", width="stretch", help="Restaura la resolución recomendada según el área en m² de cada polígono")
 
         # 2. Barra de selección rápida de polígonos
-        total_polys = len(active_df)
-        selected_count = int(active_df["incluir"].sum()) if "incluir" in active_df.columns else 0
+        total_polys = len(live_df)
+        selected_count = int(live_df["incluir"].sum()) if "incluir" in live_df.columns else 0
 
         s1, s2, s3, s4 = st.columns([2.0, 1.2, 1.2, 1.0])
         with s1:
@@ -4690,45 +5014,48 @@ def render_ui():
         with s4:
             btn_invert_sel = st.button("🔄 Invertir", width="stretch", help="Invierte la selección actual de polígonos")
 
-        editor_ver = st.session_state.get(f"ver_{state_key}", 0)
-
         if btn_select_all:
-            active_df["incluir"] = True
-            st.session_state[state_key] = active_df
+            live_df["incluir"] = True
+            _persist_df_overrides(live_df)
+            st.session_state[state_key] = live_df
             st.session_state[f"ver_{state_key}"] = editor_ver + 1
             st.rerun()
 
         if btn_deselect_all:
-            active_df["incluir"] = False
-            st.session_state[state_key] = active_df
+            live_df["incluir"] = False
+            _persist_df_overrides(live_df)
+            st.session_state[state_key] = live_df
             st.session_state[f"ver_{state_key}"] = editor_ver + 1
             st.rerun()
 
         if btn_invert_sel:
-            active_df["incluir"] = ~active_df["incluir"].astype(bool)
-            st.session_state[state_key] = active_df
+            live_df["incluir"] = ~live_df["incluir"].astype(bool)
+            _persist_df_overrides(live_df)
+            st.session_state[state_key] = live_df
             st.session_state[f"ver_{state_key}"] = editor_ver + 1
             st.rerun()
 
         if btn_apply_rec:
-            for idx, row in active_df.iterrows():
+            for idx, row in live_df.iterrows():
                 rec_res, rec_label, _ = get_recommended_resolution(float(row.get("area_m2", 0)))
-                active_df.at[idx, "resolucion_m_px"] = rec_res
-                active_df.at[idx, "calidad_sugerida"] = rec_label
-            st.session_state[state_key] = active_df
+                live_df.at[idx, "resolucion_m_px"] = rec_res
+                live_df.at[idx, "calidad_sugerida"] = rec_label
+            _persist_df_overrides(live_df)
+            st.session_state[state_key] = live_df
             st.session_state[f"ver_{state_key}"] = editor_ver + 1
             st.rerun()
 
         if btn_apply_all and preset_res != "Mantener selección individual":
             if "Recomendada" in preset_res:
-                for idx, row in active_df.iterrows():
+                for idx, row in live_df.iterrows():
                     rec_res, rec_label, _ = get_recommended_resolution(float(row.get("area_m2", 0)))
-                    active_df.at[idx, "resolucion_m_px"] = rec_res
-                    active_df.at[idx, "calidad_sugerida"] = rec_label
+                    live_df.at[idx, "resolucion_m_px"] = rec_res
+                    live_df.at[idx, "calidad_sugerida"] = rec_label
             else:
                 val = float(preset_res.split(" ")[0])
-                active_df["resolucion_m_px"] = val
-            st.session_state[state_key] = active_df
+                live_df["resolucion_m_px"] = val
+            _persist_df_overrides(live_df)
+            st.session_state[state_key] = live_df
             st.session_state[f"ver_{state_key}"] = editor_ver + 1
             st.rerun()
 
@@ -4787,9 +5114,9 @@ def render_ui():
             hide_index=True,
             width="stretch",
             num_rows="fixed",
-            key=f"editor_{state_key}_{editor_ver}"
+            key=editor_widget_key
         )
-        st.session_state[state_key] = edited_df
+        _persist_df_overrides(edited_df)
 
         selected_rows = edited_df[edited_df["incluir"] == True].to_dict("records")
         if len(selected_rows) == 0:
