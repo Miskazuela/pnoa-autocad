@@ -1944,9 +1944,295 @@ def get_epsg_dropdown_options(
 
 
 # --------------------------------------------------------------------------------------
-# 3. CATÁLOGO DE SERVICIOS CARTOGRÁFICOS Y SATELITALES (MUNDIAL Y NACIONAL)
+# 3. CATÁLOGO DE SERVICIOS CARTOGRÁFICOS, HISTÓRICOS Y SATELITALES (MUNDIAL Y NACIONAL)
 # --------------------------------------------------------------------------------------
+WAYBACK_CONFIG_URL = "https://s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com/waybackconfig.json"
+WAYBACK_TILE_URL_FMT = (
+    "https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/"
+    "WMTS/1.0.0/default028mm/MapServer/tile/{r_num}/{{z}}/{{y}}/{{x}}"
+)
+WAYBACK_FALLBACK_RELEASES: List[Tuple[int, str]] = [
+    (3692, "2026-11-18"),
+    (26334, "2026-08-05"),
+    (13192, "2025-12-18"),
+    (49999, "2025-07-31"),
+    (16453, "2024-12-12"),
+    (56102, "2023-12-07"),
+    (45134, "2022-12-14"),
+    (26120, "2021-12-21"),
+    (29260, "2020-12-16"),
+    (4756, "2019-12-12"),
+    (23448, "2018-12-14"),
+    (25521, "2017-11-16"),
+    (18966, "2016-12-20"),
+    (28163, "2015-12-16"),
+    (5844, "2014-12-30"),
+    (10, "2014-02-20"),
+]
+
+PNOA_HISTORICO_FLIGHTS: List[Tuple[str, str, str]] = [
+    ("OrtoExpeditaLIDAR2025", "2025 — PNOA LiDAR Expedita", "pnoa_2025"),
+    ("PNOA2024", "2024 — Campaña Anual PNOA", "pnoa_2024"),
+    ("PNOA2023", "2023 — Campaña Anual PNOA", "pnoa_2023"),
+    ("PNOA2022", "2022 — Campaña Anual PNOA", "pnoa_2022"),
+    ("PNOA2021", "2021 — Campaña Anual PNOA", "pnoa_2021"),
+    ("PNOA2020", "2020 — Campaña Anual PNOA", "pnoa_2020"),
+    ("PNOA2019", "2019 — Campaña Anual PNOA", "pnoa_2019"),
+    ("PNOA2018", "2018 — Campaña Anual PNOA", "pnoa_2018"),
+    ("PNOA2017", "2017 — Campaña Anual PNOA", "pnoa_2017"),
+    ("PNOA2016", "2016 — Campaña Anual PNOA", "pnoa_2016"),
+    ("PNOA2015", "2015 — Campaña Anual PNOA", "pnoa_2015"),
+    ("PNOA2014", "2014 — Campaña Anual PNOA", "pnoa_2014"),
+    ("PNOA2013", "2013 — Campaña Anual PNOA", "pnoa_2013"),
+    ("PNOA2012", "2012 — Campaña Anual PNOA", "pnoa_2012"),
+    ("PNOA2011", "2011 — Campaña Anual PNOA", "pnoa_2011"),
+    ("PNOA2010", "2010 — Campaña Anual PNOA", "pnoa_2010"),
+    ("PNOA2009", "2009 — Campaña Anual PNOA", "pnoa_2009"),
+    ("PNOA2008", "2008 — Campaña Anual PNOA", "pnoa_2008"),
+    ("PNOA2007", "2007 — Campaña Anual PNOA", "pnoa_2007"),
+    ("PNOA2006", "2006 — Campaña Anual PNOA", "pnoa_2006"),
+    ("PNOA2005", "2005 — Campaña Anual PNOA", "pnoa_2005"),
+    ("PNOA2004", "2004 — Campaña Anual PNOA", "pnoa_2004"),
+    ("pnoa10_2018", "2018 — PNOA 10 cm (Galicia)", "pnoa10_2018"),
+    ("pnoa10_2016", "2016 — PNOA 10 cm (Madrid)", "pnoa10_2016"),
+    ("pnoa10_2013", "2013 — PNOA 10 cm (Madrid)", "pnoa10_2013"),
+    ("pnoa10_2009", "2009 — PNOA 10 cm (Madrid)", "pnoa10_2009"),
+    ("pnoa10_2008", "2008 — PNOA 10 cm (Illes Balears)", "pnoa10_2008"),
+    ("SIGPAC", "1997–2003 — Vuelo SIGPAC", "sigpac_1997_2003"),
+    ("OLISTAT", "1997–1998 — Vuelo OLISTAT", "olistat_1997_1998"),
+    ("Nacional_1981-1986", "1981–1986 — Vuelo Nacional", "vuelo_nacional_1981_1986"),
+    ("Interministerial_1973-1986", "1973–1986 — Vuelo Interministerial", "interministerial_1973_1986"),
+    ("AMS_1956-1957", "1956–1957 — Vuelo Americano Serie B", "americano_1956_1957"),
+]
+
+IDECA_HISTORICO_FLIGHTS: List[Dict[str, str]] = [
+    {
+        "key": "2025_urb",
+        "label": "2025 — Ortofoto Urbana Bogotá D.C. (Alta Res.)",
+        "url": "https://serviciosgis.catastrobogota.gov.co/image/services/imagenesfunciones/orthourbana2025funcion/ImageServer/WMSServer",
+        "layer": "orthourbana2025funcion",
+        "tag": "bogota_2025",
+    },
+    {
+        "key": "2025_rur",
+        "label": "2025 — Ortofoto Rural Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/image/services/imagenesfunciones/orthorural2025funcion/ImageServer/WMSServer",
+        "layer": "orthorural2025funcion",
+        "tag": "bogota_rural_2025",
+    },
+    {
+        "key": "2020",
+        "label": "2020 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/image/services/imagenesfunciones/ortho2020funcion/ImageServer/WMSServer",
+        "layer": "ortho2020funcion",
+        "tag": "bogota_2020",
+    },
+    {
+        "key": "2017",
+        "label": "2017 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2017/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2017",
+    },
+    {
+        "key": "2015",
+        "label": "2015 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2015/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2015",
+    },
+    {
+        "key": "2014",
+        "label": "2014 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2014/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2014",
+    },
+    {
+        "key": "2010",
+        "label": "2010 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2010/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2010",
+    },
+    {
+        "key": "2009",
+        "label": "2009 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2009/MapServer/WMSServer",
+        "layer": "1",
+        "tag": "bogota_2009",
+    },
+    {
+        "key": "2007",
+        "label": "2007 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2007/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2007",
+    },
+    {
+        "key": "2004",
+        "label": "2004 — Ortofoto Oficial Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho2004/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_2004",
+    },
+    {
+        "key": "1998",
+        "label": "1998 — Ortofoto Histórica Bogotá D.C.",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho1998/MapServer/WMSServer",
+        "layer": "0",
+        "tag": "bogota_1998",
+    },
+]
+
+
+def _lonlat_to_xyz_tile(lon_deg: float, lat_deg: float, zoom: int) -> Tuple[int, int]:
+    """Convierte longitud/latitud WGS84 a índices de tesela Web Mercator (x, y)."""
+    lat_clamped = max(-85.0511, min(85.0511, float(lat_deg)))
+    lon_norm = ((float(lon_deg) + 180.0) % 360.0) - 180.0
+    lat_rad = math.radians(lat_clamped)
+    n = 2.0 ** zoom
+    xtile = int((lon_norm + 180.0) / 360.0 * n)
+    ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    max_idx = max(0, int(n) - 1)
+    return max(0, min(max_idx, xtile)), max(0, min(max_idx, ytile))
+
+
+@st.cache_data(ttl=86400, max_entries=4, show_spinner=False)
+def get_wayback_releases() -> List[Dict[str, Any]]:
+    """Obtiene y cachea el catálogo oficial de cortes históricos de Esri World Imagery Wayback (2014-Hoy)."""
+    releases: List[Dict[str, Any]] = []
+    try:
+        resp = requests.get(WAYBACK_CONFIG_URL, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+        if resp.status_code == 200:
+            cfg = resp.json()
+            for k, v in cfg.items():
+                if not str(k).isdigit() or not isinstance(v, dict):
+                    continue
+                m = re.search(r"(\d{4}-\d{2}-\d{2})", v.get("itemTitle", ""))
+                if not m:
+                    continue
+                r_num = int(k)
+                raw_url = v.get("itemURL", "")
+                if "{level}" in raw_url:
+                    xyz_url = raw_url.replace("{level}", "{z}").replace("{row}", "{y}").replace("{col}", "{x}")
+                else:
+                    xyz_url = WAYBACK_TILE_URL_FMT.format(r_num=r_num)
+                releases.append({
+                    "r_num": r_num,
+                    "date": m.group(1),
+                    "url": xyz_url,
+                })
+    except Exception:
+        pass
+
+    if not releases:
+        for r_num, dt in WAYBACK_FALLBACK_RELEASES:
+            releases.append({
+                "r_num": r_num,
+                "date": dt,
+                "url": WAYBACK_TILE_URL_FMT.format(r_num=r_num),
+            })
+
+    releases.sort(key=lambda x: x["date"], reverse=True)
+    return releases
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def get_wayback_local_changes(lat_round: float, lon_round: float) -> List[Dict[str, Any]]:
+    """
+    Detecta qué fechas de Esri Wayback contienen realmente una fotografía satelital distinta
+    sobre las coordenadas indicadas usando saltos rápidos en el endpoint oficial tilemap.
+    """
+    all_rels = get_wayback_releases()
+    if len(all_rels) <= 16:
+        return all_rels
+
+    r_idx_map = {r["r_num"]: i for i, r in enumerate(all_rels)}
+    tx, ty = _lonlat_to_xyz_tile(lon_round, lat_round, 15)
+    unique_rels: List[Dict[str, Any]] = []
+    seen_rnums = set()
+
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "Mozilla/5.0"})
+    idx = 0
+    hops = 0
+    while idx < len(all_rels) and hops < 55:
+        hops += 1
+        r_num = all_rels[idx]["r_num"]
+        tm_url = (
+            f"https://wayback.maptiles.arcgis.com/arcgis/rest/services/"
+            f"World_Imagery/MapServer/tilemap/{r_num}/15/{ty}/{tx}/1/1"
+        )
+        try:
+            resp = sess.get(tm_url, timeout=4)
+            if resp.status_code != 200:
+                break
+            tm = resp.json()
+            if not tm.get("data") or tm["data"][0] == 0:
+                idx += 1
+                continue
+            sel = tm.get("select", [r_num])[0]
+            if sel in r_idx_map:
+                target_rel = all_rels[r_idx_map[sel]]
+                if target_rel["r_num"] not in seen_rnums:
+                    unique_rels.append(target_rel)
+                    seen_rnums.add(target_rel["r_num"])
+                idx = max(idx + 1, r_idx_map[sel] + 1)
+            else:
+                if r_num not in seen_rnums:
+                    unique_rels.append(all_rels[idx])
+                    seen_rnums.add(r_num)
+                idx += 1
+        except Exception:
+            break
+
+    return unique_rels if unique_rels else all_rels
+
+
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
+def get_wayback_max_native_zoom(r_num: int, lat_round: float, lon_round: float) -> int:
+    """Determina el zoom nativo máximo disponible (19..14) para un corte histórico en esta zona."""
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "Mozilla/5.0"})
+    for z in (19, 18, 17, 16, 15):
+        tx, ty = _lonlat_to_xyz_tile(lon_round, lat_round, z)
+        tm_url = (
+            f"https://wayback.maptiles.arcgis.com/arcgis/rest/services/"
+            f"World_Imagery/MapServer/tilemap/{r_num}/{z}/{ty}/{tx}/1/1"
+        )
+        try:
+            resp = sess.get(tm_url, timeout=3)
+            if resp.status_code == 200:
+                tm = resp.json()
+                if tm.get("data") and tm["data"][0] == 1:
+                    return z
+        except Exception:
+            return 18
+    return 14
+
+
 SERVICES_CATALOG: Dict[str, Dict[str, Any]] = {
+    "esri_wayback": {
+        "name": "🕰️ Satélite Histórico Mundial (Esri Wayback 2014 - Hoy)",
+        "type": "xyz",
+        "url": WAYBACK_TILE_URL_FMT.format(r_num=26334),
+        "layer": "",
+        "tag": "sat_historico",
+        "badge": "Satélite Histórico",
+        "description": "Archivo satelital histórico mundial por fechas (2014 a la actualidad, Maxar/WorldView). Ideal para multitemporales en cualquier país.",
+        "folium_name": "🕰️ Satélite Histórico (Wayback)",
+    },
+    "ideca_historico": {
+        "name": "🕰️ Ortofotos Históricas Bogotá D.C. (IDECA 1998 - 2025)",
+        "type": "wms",
+        "url": "https://serviciosgis.catastrobogota.gov.co/image/services/imagenesfunciones/orthourbana2025funcion/ImageServer/WMSServer",
+        "layer": "orthourbana2025funcion",
+        "tag": "bogota_historico",
+        "badge": "Bogotá Histórico",
+        "description": "Serie histórica oficial de vuelos aerofotogramétricos de Bogotá D.C. (1998 a 2025) de máxima nitidez publicados por IDECA / Catastro.",
+        "folium_name": "🕰️ Ortofoto Histórica Bogotá",
+    },
     "custom": {
         "name": "⚙️ Agregar WMS externo (Cualquier servidor WMS del mundo)",
         "type": "wms",
@@ -2138,14 +2424,14 @@ SERVICES_CATALOG: Dict[str, Dict[str, Any]] = {
         "folium_name": "Ocupación del Suelo",
     },
     "pnoa_historico": {
-        "name": "Ortofotos históricas y PNOA anual",
+        "name": "🕰️ Ortofotos Históricas España (PNOA Anual / Vuelo Americano 1956 - Hoy)",
         "type": "wms",
         "url": "https://www.ign.es/wms/pnoa-historico",
-        "layer": "PNOA2024,PNOA2023",
+        "layer": "PNOA2024",
         "tag": "pnoa_historico",
         "badge": "PNOA Histórico",
-        "description": "Vuelos aéreos ortofotográficos anuales de campañas anteriores del PNOA.",
-        "folium_name": "Ortofotos históricas PNOA",
+        "description": "Archivo completo de vuelos históricos del IGN España año por año: Vuelo Americano (1956-57), Interministerial, SIGPAC y campañas PNOA 2004-2025.",
+        "folium_name": "🕰️ Ortofotos Históricas PNOA",
     },
     "pnoa": {
         "name": "Ortofotos máxima actualidad del PNOA (Vuelo Oficial)",
@@ -2919,16 +3205,17 @@ def fetch_xyz_ortho(
     ancho_px: int,
     alto_px: int,
     timeout: int = 25,
-    max_zoom: int = XYZ_MAX_ZOOM
+    max_zoom: int = XYZ_MAX_ZOOM,
+    allow_zoom_stepdown: bool = False,
 ) -> bytes:
     """
-    Descarga ortofotografía de servidores de teselas XYZ (Google / Esri) en Web Mercator y la
-    reproyecta (malla pyproj) al encuadre y resolución exactos del plano.
+    Descarga ortofotografía de servidores de teselas XYZ (Google / Esri / Wayback) en Web Mercator
+    y la reproyecta (malla pyproj) al encuadre y resolución exactos del plano.
 
-    Garantía de resolución: se elige el zoom cuya resolución sobre el terreno es IGUAL O MÁS FINA
-    que la pedida en todo el recuadro. Nunca se baja de zoom para ahorrar teselas: si el servicio
-    no tiene imagen a ese zoom en la zona, o el ámbito es demasiado grande, se lanza un error claro
-    en lugar de entregar una imagen ampliada de menor detalle.
+    Garantía de resolución: para servicios actuales elige el zoom cuya resolución sobre el terreno es
+    IGUAL O MÁS FINA que la pedida. Para archivos históricos (allow_zoom_stepdown=True), si una captura
+    antigua (ej. 2014) fue archivada hasta zoom 17 o 18, desciende automáticamente al máximo zoom real
+    disponible de esa fecha y lo rectifica al encuadre CAD exacto.
     """
     ancho_px = min(4000, max(1, int(ancho_px)))
     alto_px = min(4000, max(1, int(alto_px)))
@@ -2954,92 +3241,119 @@ def fetch_xyz_ortho(
 
     zoom = max(0, math.ceil(math.log2(156543.03392 * math.cos(math.radians(lat_worst)) / target_res) - 1e-9))
     if zoom > max_zoom:
-        raise ValueError(
-            f"La resolución pedida ({target_res:.3f} m/px) es más fina que la máxima con imagen real garantizada "
-            f"en este servicio aquí (≈ {xyz_native_resolution(lat_worst, max_zoom):.3f} m/px). Por encima, Google/Esri "
-            f"solo entregan ampliaciones sin más detalle. Elige una resolución igual o mayor, o usa la "
-            f"ortofoto PNOA del IGN (hasta 0.15–0.25 m/px reales en España)."
-        )
-    native_res = xyz_native_resolution(lat_worst, zoom)
+        if allow_zoom_stepdown:
+            zoom = max_zoom
+        else:
+            raise ValueError(
+                f"La resolución pedida ({target_res:.3f} m/px) es más fina que la máxima con imagen real garantizada "
+                f"en este servicio aquí (≈ {xyz_native_resolution(lat_worst, max_zoom):.3f} m/px). Por encima, Google/Esri "
+                f"solo entregan ampliaciones sin más detalle. Elige una resolución igual o mayor, o usa la "
+                f"ortofoto PNOA del IGN (hasta 0.15–0.25 m/px reales en España)."
+            )
 
     origin_shift = 20037508.342789244
-    s_world = 256.0 * (2 ** zoom)
-
-    def merc_to_world_px(x: float, y: float) -> Tuple[float, float]:
-        return (x + origin_shift) / (2.0 * origin_shift) * s_world, (origin_shift - y) / (2.0 * origin_shift) * s_world
-
     b_minx, b_miny, b_maxx, b_maxy = _densified_bounds(t_3857, bbox_buf)
-    wx0, wy0 = merc_to_world_px(b_minx, b_maxy)
-    wx1, wy1 = merc_to_world_px(b_maxx, b_miny)
-    n_world = 2 ** zoom
-    tile_x_min = max(0, int(math.floor(wx0 / 256.0)) - 1)
-    tile_x_max = min(n_world - 1, int(math.floor(wx1 / 256.0)) + 1)
-    tile_y_min = max(0, int(math.floor(wy0 / 256.0)) - 1)
-    tile_y_max = min(n_world - 1, int(math.floor(wy1 / 256.0)) + 1)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "image/webp,image/apng,image/*,*/*;q=0.8"
+    }
 
-    n_tiles = (tile_x_max - tile_x_min + 1) * (tile_y_max - tile_y_min + 1)
-    if n_tiles > XYZ_MAX_TILES:
-        raise ValueError(
-            f"El ámbito requiere {n_tiles} teselas a zoom {zoom} (≈{native_res:.3f} m/px), por encima del límite de "
-            f"{XYZ_MAX_TILES}. Usa el modo 'Dividir en teselas' o reduce el ámbito; no se rebaja la resolución."
-        )
+    min_allowed_zoom = 12 if allow_zoom_stepdown else zoom
+    curr_zoom = zoom
+    last_missing = 0
+    last_native_res = xyz_native_resolution(lat_worst, zoom)
 
-    canvas_w = (tile_x_max - tile_x_min + 1) * 256
-    canvas_h = (tile_y_max - tile_y_min + 1) * 256
-    canvas = Image.new("RGB", (canvas_w, canvas_h), (230, 230, 230))
+    while curr_zoom >= min_allowed_zoom:
+        native_res = xyz_native_resolution(lat_worst, curr_zoom)
+        last_native_res = native_res
+        s_world = 256.0 * (2 ** curr_zoom)
 
-    def fetch_single_tile(tx, ty):
-        sub = "mt" + str((tx + ty) % 4)
-        url = tile_url_template.format(x=tx, y=ty, z=zoom, s=sub)
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            "Accept": "image/webp,image/apng,image/*,*/*;q=0.8"
-        }
-        try:
-            resp = session.get(url, headers=headers, timeout=timeout)
-            if resp.status_code == 200 and len(resp.content) > 100:
-                return tx, ty, resp.content
-        except Exception:
-            pass
-        return tx, ty, None
+        def merc_to_world_px(x: float, y: float, _sw: float = s_world) -> Tuple[float, float]:
+            return (x + origin_shift) / (2.0 * origin_shift) * _sw, (origin_shift - y) / (2.0 * origin_shift) * _sw
 
-    # Solo son obligatorias las teselas que tocan el recuadro; las del margen de seguridad no.
-    req_x0, req_x1 = int(math.floor(wx0 / 256.0)), int(math.floor(wx1 / 256.0))
-    req_y0, req_y1 = int(math.floor(wy0 / 256.0)), int(math.floor(wy1 / 256.0))
-    missing_required = 0
+        wx0, wy0 = merc_to_world_px(b_minx, b_maxy)
+        wx1, wy1 = merc_to_world_px(b_maxx, b_miny)
+        n_world = 2 ** curr_zoom
+        tile_x_min = max(0, int(math.floor(wx0 / 256.0)) - 1)
+        tile_x_max = min(n_world - 1, int(math.floor(wx1 / 256.0)) + 1)
+        tile_y_min = max(0, int(math.floor(wy0 / 256.0)) - 1)
+        tile_y_max = min(n_world - 1, int(math.floor(wy1 / 256.0)) + 1)
 
-    tile_coords = [(tx, ty) for ty in range(tile_y_min, tile_y_max + 1) for tx in range(tile_x_min, tile_x_max + 1)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(tile_coords) or 1)) as pool:
-        futures = [pool.submit(fetch_single_tile, tx, ty) for tx, ty in tile_coords]
-        for fut in concurrent.futures.as_completed(futures):
-            tx, ty, data = fut.result()
-            pasted = False
-            if data:
-                try:
-                    img = Image.open(io.BytesIO(data)).convert("RGB")
-                    canvas.paste(img, ((tx - tile_x_min) * 256, (ty - tile_y_min) * 256))
-                    pasted = True
-                except Exception:
-                    pass
-            if not pasted and req_x0 <= tx <= req_x1 and req_y0 <= ty <= req_y1:
-                missing_required += 1
+        n_tiles = (tile_x_max - tile_x_min + 1) * (tile_y_max - tile_y_min + 1)
+        if n_tiles > XYZ_MAX_TILES:
+            raise ValueError(
+                f"El ámbito requiere {n_tiles} teselas a zoom {curr_zoom} (≈{native_res:.3f} m/px), por encima del límite de "
+                f"{XYZ_MAX_TILES}. Usa el modo 'Dividir en teselas' o reduce el ámbito; no se rebaja la resolución."
+            )
 
-    if missing_required:
-        raise ValueError(
-            f"El servicio no tiene imagen a zoom {zoom} (≈{native_res:.3f} m/px) en {missing_required} tesela(s) de esta zona. "
-            f"No se entrega una imagen de menor detalle: elige una resolución más gruesa "
-            f"(≥ {native_res * 2:.2f} m/px) o prueba otro servicio."
-        )
+        def fetch_single_tile(tx: int, ty: int, _z: int = curr_zoom):
+            sub = "mt" + str((tx + ty) % 4)
+            url = tile_url_template.format(x=tx, y=ty, z=_z, s=sub)
+            try:
+                resp = session.get(url, headers=headers, timeout=timeout)
+                if resp.status_code == 200 and len(resp.content) > 100:
+                    return tx, ty, resp.content
+            except Exception:
+                pass
+            return tx, ty, None
 
-    def to_canvas_px(x: float, y: float) -> Tuple[float, float]:
-        wx, wy = merc_to_world_px(x, y)
-        return wx - tile_x_min * 256.0, wy - tile_y_min * 256.0
+        req_x0, req_x1 = int(math.floor(wx0 / 256.0)), int(math.floor(wx1 / 256.0))
+        req_y0, req_y1 = int(math.floor(wy0 / 256.0)), int(math.floor(wy1 / 256.0))
 
-    rectified = _warp_to_target_grid(canvas, t_3857, bbox_buf, ancho_px, alto_px, to_canvas_px)
+        # Sonda rápida de la tesela central cuando se permite descenso histórico para evitar ráfagas de 404
+        if allow_zoom_stepdown and curr_zoom > min_allowed_zoom:
+            probe_tx = (req_x0 + req_x1) // 2
+            probe_ty = (req_y0 + req_y1) // 2
+            _, _, probe_data = fetch_single_tile(probe_tx, probe_ty)
+            if not probe_data:
+                curr_zoom -= 1
+                continue
 
-    out_buf = io.BytesIO()
-    rectified.save(out_buf, format="TIFF")
-    return out_buf.getvalue()
+        canvas_w = (tile_x_max - tile_x_min + 1) * 256
+        canvas_h = (tile_y_max - tile_y_min + 1) * 256
+        canvas = Image.new("RGB", (canvas_w, canvas_h), (230, 230, 230))
+        missing_required = 0
+
+        tile_coords = [(tx, ty) for ty in range(tile_y_min, tile_y_max + 1) for tx in range(tile_x_min, tile_x_max + 1)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(12, len(tile_coords) or 1)) as pool:
+            futures = [pool.submit(fetch_single_tile, tx, ty) for tx, ty in tile_coords]
+            for fut in concurrent.futures.as_completed(futures):
+                tx, ty, data = fut.result()
+                pasted = False
+                if data:
+                    try:
+                        img = Image.open(io.BytesIO(data)).convert("RGB")
+                        canvas.paste(img, ((tx - tile_x_min) * 256, (ty - tile_y_min) * 256))
+                        pasted = True
+                    except Exception:
+                        pass
+                if not pasted and req_x0 <= tx <= req_x1 and req_y0 <= ty <= req_y1:
+                    missing_required += 1
+
+        if missing_required == 0:
+            def to_canvas_px(
+                x: float,
+                y: float,
+                _tx0: int = tile_x_min,
+                _ty0: int = tile_y_min,
+                _m2p=merc_to_world_px,
+            ) -> Tuple[float, float]:
+                wx, wy = _m2p(x, y)
+                return wx - _tx0 * 256.0, wy - _ty0 * 256.0
+
+            rectified = _warp_to_target_grid(canvas, t_3857, bbox_buf, ancho_px, alto_px, to_canvas_px)
+            out_buf = io.BytesIO()
+            rectified.save(out_buf, format="TIFF")
+            return out_buf.getvalue()
+
+        last_missing = missing_required
+        curr_zoom -= 1
+
+    raise ValueError(
+        f"El servicio no tiene imagen a zoom {zoom} (≈{last_native_res:.3f} m/px) en {last_missing} tesela(s) de esta zona. "
+        f"No se entrega una imagen de menor detalle: elige una resolución más gruesa "
+        f"(≥ {last_native_res * 2:.2f} m/px) o prueba otro servicio."
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -3192,7 +3506,10 @@ def generate_preview_map(
     custom_wms_layer: str = "",
     custom_wms_tag: str = "wms_custom",
     enable_draw: bool = True,
-    auto_locate: bool = False
+    auto_locate: bool = False,
+    custom_xyz_url: str = "",
+    custom_xyz_name: str = "",
+    custom_xyz_max_native_zoom: int = 19,
 ) -> folium.Map:
     """
     Crea un mapa interactivo con ortofotografía satelital y capas oficiales del IGN.
@@ -3308,12 +3625,28 @@ def generate_preview_map(
         control=True
     ).add_to(m)
 
-    # Si el servicio seleccionado es un WMS de SERVICES_CATALOG
-    if active_service_key in SERVICES_CATALOG and SERVICES_CATALOG[active_service_key].get("type") == "wms":
+    # Si el servicio activo es Satélite Histórico Mundial (Esri Wayback), añadir capa superpuesta activa
+    if active_service_key == "esri_wayback" and custom_xyz_url:
+        try:
+            folium.TileLayer(
+                tiles=custom_xyz_url,
+                attr="Esri World Imagery Wayback",
+                name=custom_xyz_name or "🕰️ Satélite Histórico (Wayback)",
+                overlay=True,
+                control=True,
+                show=True,
+                max_zoom=21,
+                max_native_zoom=max(12, min(19, int(custom_xyz_max_native_zoom))),
+            ).add_to(m)
+        except Exception:
+            pass
+
+    # Si el servicio seleccionado es un WMS de SERVICES_CATALOG (incluyendo vuelos históricos dinámicos)
+    if active_service_key in SERVICES_CATALOG and SERVICES_CATALOG[active_service_key].get("type") == "wms" and active_service_key != "custom":
         serv = SERVICES_CATALOG[active_service_key]
-        w_url = serv.get("url", "")
-        w_layer = serv.get("layer", "")
-        w_name = serv.get("folium_name", serv.get("name", "Capa WMS"))
+        w_url = custom_wms_url if custom_wms_url else serv.get("url", "")
+        w_layer = custom_wms_layer if custom_wms_layer else serv.get("layer", "")
+        w_name = custom_wms_tag if (custom_wms_url or custom_wms_layer) and custom_wms_tag else serv.get("folium_name", serv.get("name", "Capa WMS"))
         if w_url and w_layer:
             try:
                 folium.WmsTileLayer(
@@ -4253,11 +4586,20 @@ def render_ui():
         chosen_lbl = st.session_state.get("sidebar_service_select")
         if chosen_lbl in service_labels:
             st.session_state["selected_service_idx"] = service_labels.index(chosen_lbl)
-            if any(k in chosen_lbl.lower() for k in ["pnoa", "ign", "mdt"]):
+            chosen_key = service_keys[service_labels.index(chosen_lbl)]
+            has_user_geom = bool(st.session_state.get("persisted_drawings") or st.session_state.get("last_uploaded_filename"))
+            if chosen_key == "ideca_historico":
+                curr_c = st.session_state.get("active_epsg_code", 25830)
+                if str(curr_c) not in {"9377", "3116"} and not st.session_state.get("epsg_manually_selected") and not has_user_geom:
+                    st.session_state["active_map_center"] = (4.6500, -74.0800, 12)
+                    st.session_state["active_epsg_code"] = 9377
+                    st.session_state["sidebar_epsg_input"] = "9377"
+                    st.session_state.pop("sidebar_epsg_select_widget", None)
+                    st.session_state["draw_version"] = st.session_state.get("draw_version", 0) + 1
+            elif any(k in chosen_lbl.lower() for k in ["pnoa", "ign", "mdt"]):
                 spain_all_codes = {25828, 25829, 25830, 25831, 25832, 23028, 23029, 23030, 23031, 4258, 4230, 32628, 4083}
                 curr_c = st.session_state.get("active_epsg_code", 25830)
                 is_already_spain = str(curr_c).isdigit() and int(curr_c) in spain_all_codes
-                has_user_geom = bool(st.session_state.get("persisted_drawings") or st.session_state.get("last_uploaded_filename"))
                 if not is_already_spain and not st.session_state.get("epsg_manually_selected") and not has_user_geom:
                     st.session_state["active_map_center"] = (40.4168, -3.7038, 6)
                     st.session_state["active_epsg_code"] = 25830
@@ -4287,7 +4629,12 @@ def render_ui():
 
     selected_service_key = service_keys[service_labels.index(selected_service_label)]
     st.session_state["selected_service_idx"] = service_labels.index(selected_service_label)
-    service_info = SERVICES_CATALOG[selected_service_key]
+    service_info = dict(SERVICES_CATALOG[selected_service_key])
+    hist_epoch_suffix = ""
+    hist_timeline_label = ""
+    custom_xyz_url = ""
+    custom_xyz_name = ""
+    custom_xyz_max_native_zoom = 19
 
     if selected_service_key == "custom":
         st.sidebar.markdown("""
@@ -4376,6 +4723,160 @@ def render_ui():
             value="wms_custom",
             help="Prefijo corto que se incluirá en los nombres de archivo .tif y .tfw"
         ).strip()
+    elif selected_service_key == "esri_wayback":
+        # Determinar coordenada de referencia del proyecto o del visor para filtrar cambios reales
+        _wb_bbox = st.session_state.get("wms_project_bbox_ll")
+        if _wb_bbox and len(_wb_bbox) == 4:
+            _ref_lon = (_wb_bbox[0] + _wb_bbox[2]) / 2.0
+            _ref_lat = (_wb_bbox[1] + _wb_bbox[3]) / 2.0
+        elif st.session_state.get("active_map_center"):
+            _ref_lat, _ref_lon, _ = st.session_state["active_map_center"]
+        else:
+            _ref_lat, _ref_lon, _ = get_crs_default_center(crs_str)
+
+        wb_local_only = st.sidebar.checkbox(
+            "🎯 Solo mostrar fechas con foto nueva en esta zona",
+            value=True,
+            key="wayback_local_only_chk",
+            help="Analiza el archivo de Esri Wayback sobre tu ubicación y filtra únicamente los cortes donde realmente cambió la fotografía aérea."
+        )
+        wb_releases = (
+            get_wayback_local_changes(round(_ref_lat, 3), round(_ref_lon, 3))
+            if wb_local_only
+            else get_wayback_releases()
+        )
+        wb_dates = [r["date"] for r in wb_releases]
+
+        if "pending_hist_date" in st.session_state:
+            _p_dt = st.session_state.pop("pending_hist_date")
+            if _p_dt in wb_dates:
+                st.session_state["wayback_date_select"] = _p_dt
+
+        if st.session_state.get("wayback_date_select") not in wb_dates and wb_dates:
+            st.session_state["wayback_date_select"] = wb_dates[0]
+
+        sel_wb_date = st.sidebar.selectbox(
+            f"📅 Fecha de captura histórica ({len(wb_dates)} disponibles):",
+            options=wb_dates,
+            key="wayback_date_select",
+            help="Elige cualquier corte histórico (2014 a hoy) para previsualizarlo en el mapa y descargarlo georreferenciado en .tif + .tfw."
+        )
+        sel_wb_idx = wb_dates.index(sel_wb_date) if sel_wb_date in wb_dates else 0
+        sel_wb = wb_releases[sel_wb_idx]
+
+        c_wb_prev, c_wb_next = st.sidebar.columns(2)
+        with c_wb_prev:
+            if st.button("⏪ Más antigua", key="btn_wb_older_sb", width="stretch", disabled=(sel_wb_idx >= len(wb_dates) - 1)):
+                st.session_state["pending_hist_date"] = wb_dates[min(len(wb_dates) - 1, sel_wb_idx + 1)]
+                st.rerun()
+        with c_wb_next:
+            if st.button("Más reciente ⏩", key="btn_wb_newer_sb", width="stretch", disabled=(sel_wb_idx <= 0)):
+                st.session_state["pending_hist_date"] = wb_dates[max(0, sel_wb_idx - 1)]
+                st.rerun()
+
+        custom_xyz_max_native_zoom = get_wayback_max_native_zoom(sel_wb["r_num"], round(_ref_lat, 3), round(_ref_lon, 3))
+        _wb_nat_res = xyz_native_resolution(_ref_lat, custom_xyz_max_native_zoom)
+
+        st.sidebar.markdown(
+            f"<div style='background: rgba(245, 158, 11, 0.12); border: 1px solid #d97706; border-radius: 8px; padding: 7px 10px; font-size: 11.5px; color: #fde68a; margin-bottom: 6px;'>"
+            f"🕰️ <b>Corte activo: {sel_wb['date']}</b><br/>"
+            f"<span style='color: #cbd5e1;'>Detalle nativo máx. en zona: <b>Zoom {custom_xyz_max_native_zoom}</b> (≈{_wb_nat_res:.2f} m/px)</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        custom_xyz_url = sel_wb["url"]
+        custom_xyz_name = f"🕰️ Satélite Histórico ({sel_wb['date']})"
+        hist_epoch_suffix = sel_wb["date"].replace("-", "_")
+        hist_timeline_label = f"Satélite Histórico Mundial — {sel_wb['date']} ({sel_wb_idx + 1}/{len(wb_dates)} épocas)"
+        service_info["url"] = custom_xyz_url
+        service_info["badge"] = f"Satélite {sel_wb['date']}"
+        service_info["tag"] = f"sat_{hist_epoch_suffix}"
+        service_info["allow_zoom_stepdown"] = True
+        wms_url = custom_xyz_url
+        wms_layer = ""
+        wms_tag = service_info["tag"]
+
+    elif selected_service_key == "pnoa_historico":
+        pnoa_labels = [lbl for _, lbl, _ in PNOA_HISTORICO_FLIGHTS]
+        if "pending_pnoa_hist_lbl" in st.session_state:
+            _p_pl = st.session_state.pop("pending_pnoa_hist_lbl")
+            if _p_pl in pnoa_labels:
+                st.session_state["pnoa_hist_flight_select"] = _p_pl
+
+        if st.session_state.get("pnoa_hist_flight_select") not in pnoa_labels:
+            st.session_state["pnoa_hist_flight_select"] = pnoa_labels[0]
+
+        sel_pnoa_lbl = st.sidebar.selectbox(
+            "📅 Campaña o vuelo histórico (IGN España):",
+            options=pnoa_labels,
+            key="pnoa_hist_flight_select",
+            help="Selecciona el año de campaña anual PNOA (2004–2025) o vuelos históricos nacionales (SIGPAC, Interministerial, Americano 1956–57)."
+        )
+        sel_pnoa_idx = pnoa_labels.index(sel_pnoa_lbl)
+        sel_pnoa_layer, _, sel_pnoa_tag = PNOA_HISTORICO_FLIGHTS[sel_pnoa_idx]
+
+        c_ph_prev, c_ph_next = st.sidebar.columns(2)
+        with c_ph_prev:
+            if st.button("⏪ Más antiguo", key="btn_ph_older_sb", width="stretch", disabled=(sel_pnoa_idx >= len(pnoa_labels) - 1)):
+                st.session_state["pending_pnoa_hist_lbl"] = pnoa_labels[min(len(pnoa_labels) - 1, sel_pnoa_idx + 1)]
+                st.rerun()
+        with c_ph_next:
+            if st.button("Más reciente ⏩", key="btn_ph_newer_sb", width="stretch", disabled=(sel_pnoa_idx <= 0)):
+                st.session_state["pending_pnoa_hist_lbl"] = pnoa_labels[max(0, sel_pnoa_idx - 1)]
+                st.rerun()
+
+        st.sidebar.caption(f"ℹ️ **Capa WMS activa:** `{sel_pnoa_layer}` (IGN España)")
+        wms_url = service_info["url"]
+        wms_layer = sel_pnoa_layer
+        wms_tag = sel_pnoa_tag
+        hist_epoch_suffix = sel_pnoa_tag
+        hist_timeline_label = f"IGN Histórico — {sel_pnoa_lbl}"
+        service_info["layer"] = wms_layer
+        service_info["tag"] = wms_tag
+        service_info["badge"] = f"IGN {sel_pnoa_lbl.split('—')[0].strip()}"
+        service_info["folium_name"] = f"🕰️ {sel_pnoa_lbl}"
+
+    elif selected_service_key == "ideca_historico":
+        ideca_labels = [f["label"] for f in IDECA_HISTORICO_FLIGHTS]
+        if "pending_ideca_hist_lbl" in st.session_state:
+            _p_il = st.session_state.pop("pending_ideca_hist_lbl")
+            if _p_il in ideca_labels:
+                st.session_state["ideca_hist_flight_select"] = _p_il
+
+        if st.session_state.get("ideca_hist_flight_select") not in ideca_labels:
+            st.session_state["ideca_hist_flight_select"] = ideca_labels[0]
+
+        sel_ideca_lbl = st.sidebar.selectbox(
+            "📅 Año de vuelo oficial Bogotá (IDECA):",
+            options=ideca_labels,
+            key="ideca_hist_flight_select",
+            help="Serie histórica aerofotogramétrica oficial de Bogotá D.C. (1998 a 2025) publicada por IDECA / Catastro Distrital."
+        )
+        sel_ideca_idx = ideca_labels.index(sel_ideca_lbl)
+        sel_ideca = IDECA_HISTORICO_FLIGHTS[sel_ideca_idx]
+
+        c_id_prev, c_id_next = st.sidebar.columns(2)
+        with c_id_prev:
+            if st.button("⏪ Más antiguo", key="btn_id_older_sb", width="stretch", disabled=(sel_ideca_idx >= len(ideca_labels) - 1)):
+                st.session_state["pending_ideca_hist_lbl"] = ideca_labels[min(len(ideca_labels) - 1, sel_ideca_idx + 1)]
+                st.rerun()
+        with c_id_next:
+            if st.button("Más reciente ⏩", key="btn_id_newer_sb", width="stretch", disabled=(sel_ideca_idx <= 0)):
+                st.session_state["pending_ideca_hist_lbl"] = ideca_labels[max(0, sel_ideca_idx - 1)]
+                st.rerun()
+
+        st.sidebar.caption(f"ℹ️ **Servidor IDECA:** `{sel_ideca['layer']}`")
+        wms_url = sel_ideca["url"]
+        wms_layer = sel_ideca["layer"]
+        wms_tag = sel_ideca["tag"]
+        hist_epoch_suffix = sel_ideca["tag"]
+        hist_timeline_label = f"Bogotá IDECA — {sel_ideca_lbl}"
+        service_info["url"] = wms_url
+        service_info["layer"] = wms_layer
+        service_info["tag"] = wms_tag
+        service_info["badge"] = f"Bogotá {sel_ideca_lbl.split('—')[0].strip()}"
+        service_info["folium_name"] = f"🕰️ {sel_ideca_lbl}"
     else:
         st.sidebar.caption(f"ℹ️ **{service_info['badge']}:** {service_info['description']}")
         with st.sidebar.expander("⚙️ Ver detalles técnicos del servicio", expanded=False):
@@ -4691,7 +5192,14 @@ def render_ui():
                 project_bbox_ll = (min(lons), min(lats), max(lons), max(lats))
         except Exception:
             project_bbox_ll = None
+    _prev_bbox_ll = st.session_state.get("wms_project_bbox_ll")
     st.session_state["wms_project_bbox_ll"] = project_bbox_ll
+    if selected_service_key == "esri_wayback" and project_bbox_ll and (
+        not _prev_bbox_ll
+        or abs(_prev_bbox_ll[0] - project_bbox_ll[0]) > 0.01
+        or abs(_prev_bbox_ll[1] - project_bbox_ll[1]) > 0.01
+    ):
+        st.rerun()
 
     # ----------------------------------------------------------------------------------
     # BOTÓN FLOTANTE EN ESQUINA INFERIOR DERECHA (ASISTENTE WMS MUNDIAL)
@@ -4706,7 +5214,7 @@ def render_ui():
     # ----------------------------------------------------------------------------------
     # AVISOS INTELIGENTES (COBERTURA PNOA / PROYECCIÓN EN GRADOS)
     # ----------------------------------------------------------------------------------
-    is_spain_service = selected_service_key not in ["google_sat", "google_hybrid", "esri_sat", "custom"]
+    is_spain_service = selected_service_key not in ["google_sat", "google_hybrid", "esri_sat", "esri_wayback", "ideca_historico", "custom"]
     spain_epsg_set = {
         25828, 25829, 25830, 25831, 25832,
         23028, 23029, 23030, 23031,
@@ -4800,16 +5308,64 @@ def render_ui():
     draw_ver = st.session_state.get("draw_version", 0)
     auto_locate = bool(st.session_state.get("gps_auto_locate_active", False)) and not bool(extracted_polygons)
 
+    if selected_service_key in ("esri_wayback", "pnoa_historico", "ideca_historico") and hist_timeline_label:
+        c_ht_info, c_ht_older, c_ht_newer = st.columns([2.8, 0.8, 0.8])
+        with c_ht_info:
+            st.markdown(
+                f"<div style='background: rgba(245, 158, 11, 0.14); border: 1px solid #d97706; border-radius: 8px; padding: 7px 12px; font-size: 13px; color: #fef3c7;'>"
+                f"🕰️ <b>Modo Histórico Activo:</b> {hist_timeline_label} · "
+                f"<span style='color:#cbd5e1;font-size:12px;'>Puedes alternar la casilla de la capa en la esquina superior derecha del mapa para comparar <b>Antes vs. Actual</b>.</span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with c_ht_older:
+            if selected_service_key == "esri_wayback":
+                if st.button("⏪ Anterior", key="btn_map_wb_older", width="stretch", disabled=(sel_wb_idx >= len(wb_dates) - 1)):
+                    st.session_state["pending_hist_date"] = wb_dates[min(len(wb_dates) - 1, sel_wb_idx + 1)]
+                    st.rerun()
+            elif selected_service_key == "pnoa_historico":
+                if st.button("⏪ Anterior", key="btn_map_ph_older", width="stretch", disabled=(sel_pnoa_idx >= len(pnoa_labels) - 1)):
+                    st.session_state["pending_pnoa_hist_lbl"] = pnoa_labels[min(len(pnoa_labels) - 1, sel_pnoa_idx + 1)]
+                    st.rerun()
+            elif selected_service_key == "ideca_historico":
+                if st.button("⏪ Anterior", key="btn_map_id_older", width="stretch", disabled=(sel_ideca_idx >= len(ideca_labels) - 1)):
+                    st.session_state["pending_ideca_hist_lbl"] = ideca_labels[min(len(ideca_labels) - 1, sel_ideca_idx + 1)]
+                    st.rerun()
+        with c_ht_newer:
+            if selected_service_key == "esri_wayback":
+                if st.button("Siguiente ⏩", key="btn_map_wb_newer", width="stretch", disabled=(sel_wb_idx <= 0)):
+                    st.session_state["pending_hist_date"] = wb_dates[max(0, sel_wb_idx - 1)]
+                    st.rerun()
+            elif selected_service_key == "pnoa_historico":
+                if st.button("Siguiente ⏩", key="btn_map_ph_newer", width="stretch", disabled=(sel_pnoa_idx <= 0)):
+                    st.session_state["pending_pnoa_hist_lbl"] = pnoa_labels[max(0, sel_pnoa_idx - 1)]
+                    st.rerun()
+            elif selected_service_key == "ideca_historico":
+                if st.button("Siguiente ⏩", key="btn_map_id_newer", width="stretch", disabled=(sel_ideca_idx <= 0)):
+                    st.session_state["pending_ideca_hist_lbl"] = ideca_labels[max(0, sel_ideca_idx - 1)]
+                    st.rerun()
+
+    _map_wms_url = wms_url if selected_service_key in ("custom", "pnoa_historico", "ideca_historico") else ""
+    _map_wms_layer = wms_layer if selected_service_key in ("custom", "pnoa_historico", "ideca_historico") else ""
+    _map_wms_tag = (
+        wms_tag
+        if selected_service_key == "custom"
+        else (service_info.get("folium_name", wms_tag) if selected_service_key in ("pnoa_historico", "ideca_historico") else "custom")
+    )
+
     preview_map = generate_preview_map(
         polygons=extracted_polygons if extracted_polygons else None,
         crs_str=crs_str,
         buffer_pct=buffer_pct,
         active_service_key=selected_service_key,
-        custom_wms_url=wms_url if selected_service_key == "custom" else "",
-        custom_wms_layer=wms_layer if selected_service_key == "custom" else "",
-        custom_wms_tag=wms_tag if selected_service_key == "custom" else "custom",
+        custom_wms_url=_map_wms_url,
+        custom_wms_layer=_map_wms_layer,
+        custom_wms_tag=_map_wms_tag,
         enable_draw=True,
-        auto_locate=auto_locate
+        auto_locate=auto_locate,
+        custom_xyz_url=custom_xyz_url,
+        custom_xyz_name=custom_xyz_name,
+        custom_xyz_max_native_zoom=custom_xyz_max_native_zoom,
     )
 
     if preview_map is not None:
@@ -5281,6 +5837,8 @@ def render_ui():
 
                 for idx, row in enumerate(selected_rows):
                     clean_base = sanitize_filename(row["nombre_archivo"])
+                    if hist_epoch_suffix and hist_epoch_suffix.lower() not in clean_base.lower():
+                        clean_base = f"{clean_base}_{sanitize_filename(hist_epoch_suffix)}"
                     pixel_size = float(row["resolucion_m_px"])
                     bounds = row["bounds"]
 
@@ -5324,7 +5882,7 @@ def render_ui():
                                 status_text.markdown(f"⏳ **Descargando [{pct_curr}%] ({completed_tiles + 1}/{total_tiles_to_download}):** `{final_name}.tif` ({job['ancho_px']} × {job['alto_px']} px a {pixel_size:.2f} m/px)...")
                                 try:
                                     if service_info.get("type") == "xyz":
-                                        sub_bytes = fetch_xyz_ortho(session=session, tile_url_template=service_info["url"], crs_str=crs_str, bbox_buf=job["bbox_buf"], ancho_px=job["ancho_px"], alto_px=job["alto_px"])
+                                        sub_bytes = fetch_xyz_ortho(session=session, tile_url_template=service_info["url"], crs_str=crs_str, bbox_buf=job["bbox_buf"], ancho_px=job["ancho_px"], alto_px=job["alto_px"], allow_zoom_stepdown=bool(service_info.get("allow_zoom_stepdown", False)))
                                     else:
                                         sub_bytes = fetch_wms_ortho(session=session, wms_url=wms_url, wms_layer=wms_layer, crs_str=crs_str, bbox_buf=job["bbox_buf"], ancho_px=job["ancho_px"], alto_px=job["alto_px"])
                                     zf.writestr(f"{final_name}.tif", sub_bytes)
@@ -5363,7 +5921,8 @@ def render_ui():
                                         crs_str=crs_str,
                                         bbox_buf=job["bbox_buf"],
                                         ancho_px=job["ancho_px"],
-                                        alto_px=job["alto_px"]
+                                        alto_px=job["alto_px"],
+                                        allow_zoom_stepdown=bool(service_info.get("allow_zoom_stepdown", False)),
                                     )
                                 else:
                                     sub_bytes = fetch_wms_ortho(
@@ -5468,7 +6027,8 @@ def render_ui():
                                         crs_str=crs_str,
                                         bbox_buf=job["bbox_buf"],
                                         ancho_px=job["ancho_px"],
-                                        alto_px=job["alto_px"]
+                                        alto_px=job["alto_px"],
+                                        allow_zoom_stepdown=bool(service_info.get("allow_zoom_stepdown", False)),
                                     )
                                 else:
                                     img_bytes = fetch_wms_ortho(

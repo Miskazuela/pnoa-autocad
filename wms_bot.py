@@ -108,6 +108,30 @@ WMS_DATABASE: List[Dict[str, Any]] = [
     # 🌎 AMÉRICA LATINA
     # ==========================================
     {
+        "id": "bogota_ideca_ortofoto_2025",
+        "name": "Bogotá - Ortofotos Oficiales 2025 y Serie Histórica 1998-2025 (IDECA / Catastro)",
+        "category": "🌎 América Latina",
+        "region": "Bogotá (Colombia)",
+        "url": "https://serviciosgis.catastrobogota.gov.co/image/services/imagenesfunciones/orthourbana2025funcion/ImageServer/WMSServer",
+        "default_layer": "orthourbana2025funcion",
+        "description": "Ortofotomosaico urbano oficial más reciente de Bogotá D.C. (vuelo 2025) de máxima resolución publicado por IDECA / Catastro Distrital.",
+        "tags": ["bogota", "colombia", "ortofoto", "ortofotos", "2025", "historico", "historica", "ideca", "catastro", "reciente", "aereo", "foto"],
+        "layers": [
+            ("orthourbana2025funcion", "Ortofoto Urbana Bogotá 2025")
+        ]
+    },
+    {
+        "id": "bogota_ideca_ortofoto_1998",
+        "name": "Bogotá - Ortofoto Histórica 1998 (IDECA / Catastro Distrital)",
+        "category": "🌎 América Latina",
+        "region": "Bogotá (Colombia)",
+        "url": "https://serviciosgis.catastrobogota.gov.co/arcgis/services/imagenes/Ortho1998/MapServer/WMSServer",
+        "default_layer": "0",
+        "description": "Ortofotomosaico histórico aéreo de Bogotá D.C. del año 1998 publicado por IDECA.",
+        "tags": ["bogota", "colombia", "ortofoto", "historico", "historica", "1998", "antigua", "ideca", "catastro"],
+        "layers": [("0", "Ortofotomosaico Histórico Bogotá 1998")]
+    },
+    {
         "id": "bogota_ideca_ortofoto_2020",
         "name": "Bogotá - Ortofoto Oficial 2020 (IDECA / Catastro Distrital)",
         "category": "🌎 América Latina",
