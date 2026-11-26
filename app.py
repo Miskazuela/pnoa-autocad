@@ -3719,8 +3719,8 @@ def render_ui():
     </style>
     """, unsafe_allow_html=True)
 
-    # Inyección del Tooltip dinámico en el DOM principal
-    st.html("""
+    # Inyección del Tooltip dinámico en el DOM principal (compatible con todas las versiones en Streamlit Cloud)
+    _tooltip_script_html = """
     <script>
     (function() {
         const doc = (function() {
@@ -3870,7 +3870,11 @@ def render_ui():
         }
     })();
     </script>
-    """, unsafe_allow_javascript=True)
+    """
+    try:
+        st.html(_tooltip_script_html, unsafe_allow_javascript=True)
+    except TypeError:
+        components.html(_tooltip_script_html, height=0, width=0)
 
     # Sincronización segura de estados pendientes antes de instanciar widgets de Streamlit
     if "pending_map_center" in st.session_state:
